@@ -5,10 +5,12 @@
 package me.yetone.alma.app
 
 import me.yetone.alma.personal.markRead
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.structuralEqualityPolicy
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -91,6 +93,7 @@ class AppModel {
     /** One thread-list fetch at a time (ListFetches); replaced with each
      *  connection, so a fetch stuck on the old link is never waited on. */
     private var listFetches = ListFetches<ListFetch>(scope)
+    private var leadFetches = RetriedFetch(scope)
 
     var pairing by mutableStateOf<Pairing?>(null); private set
     var pairings by mutableStateOf<List<Pairing>>(emptyList()); private set
@@ -172,6 +175,14 @@ class AppModel {
     var activeLeadIds by mutableStateOf<Set<String>>(emptySet()); private set
     /** Alma thread IDs that are Leads with at least one actively working child. */
     var workingLeadIds by mutableStateOf<Set<String>>(emptySet()); private set
+    private var liveLeadParents by mutableStateOf<Map<String, String>>(emptyMap())
+    /** One result for the whole selection, refreshed even when only the socket has seen a turn. */
+    private val archiveHolds by derivedStateOf(structuralEqualityPolicy()) {
+        withLeadsAbove(threads, workingLeadIds + generatingIds + subagentWorkingIds, liveLeadParents, leadsKnown)
+    }
+    /** False until this computer has said which Leads work, and again once that
+     *  may be out of date: until then a chat that leads others can't be archived. */
+    private var leadsKnown by mutableStateOf(false)
     /** Local Herdr pane IDs that are Leads with at least one actively working child. */
     var workingHerdrLeadPaneIds by mutableStateOf<Set<String>>(emptySet()); private set
     /** Alma thread IDs currently linked as children of any Lead session. */
@@ -291,6 +302,14 @@ class AppModel {
     var composeLink by mutableStateOf<me.yetone.alma.support.ComposeLink?>(null)
     var landOnAnswerThreadId by mutableStateOf<String?>(null)
 
+    /** The chat whose composer takes the keyboard as soon as it is there: a
+     *  notification's "Reply" that couldn't take the words itself. */
+    var writeIn by mutableStateOf<WriteIn?>(null)
+
+    class WriteIn(val threadId: String, private val at: Long = android.os.SystemClock.elapsedRealtime()) {
+        val expired: Boolean get() = android.os.SystemClock.elapsedRealtime() - at > 30_000
+    }
+
     /** The model and effort picked for the computer on screen: each
      *  computer has its own providers, so each keeps its own pick. */
     var selectedModel by mutableStateOf<String?>(null); private set
@@ -379,7 +398,7 @@ class AppModel {
      */
     private fun notifyBody(): JsonValue {
         val snapshots = listOfNotNull(agents?.snapshot) + peerAgents.values.map { it.snapshot }
-        val lang = if (me.yetone.alma.support.L10n.chinese) "zh" else "en"
+        val lang = me.yetone.alma.support.L10n.lang.takeIf { it == "zh" || it == "ko" } ?: "en"
         return NotifySettings.prefs.body(NotifyPrefs.mirrors(snapshots), lang)
     }
 
@@ -525,6 +544,7 @@ class AppModel {
         if (!force && p.id == pairing?.id) return
         Log.app.info("switch to Mac ${p.id}")
         landOnChatList = chatListOpen
+        undoDelete.settle()
         PairingStore.activeId = p.id
         disconnect()
         resetMacState()
@@ -576,6 +596,8 @@ class AppModel {
         subagentWorkingIds = emptySet()
         activeLeadIds = emptySet()
         workingLeadIds = emptySet()
+        liveLeadParents = emptyMap()
+        leadsKnown = false
         workingHerdrLeadPaneIds = emptySet()
         leadChildIds = emptySet()
         subagentSnapshotIds = emptySet()
@@ -639,6 +661,7 @@ class AppModel {
         this.socket = socket
         status = ConnectionStatus.Connecting
         listFetches = ListFetches(scope)
+        leadFetches = RetriedFetch(scope)
         connectionGeneration += 1
         eventJob = scope.launch {
             val events = socket.events()
@@ -845,6 +868,7 @@ class AppModel {
         bootstrapRetry?.cancel()
         bootstrapRetry = null
         bootstrapRetryDelayMs = 2_000L
+        leadFetches.stop()
         linkDownAt = null
         socket = null
         questionSocket = null
@@ -876,6 +900,7 @@ class AppModel {
         if (backend == null) { connect(); return }
         resumedAt = android.os.SystemClock.elapsedRealtime()
         resumePeers()
+        refreshPending()
         if (backend is RelayBackend) {
             // `checkAlive` below proves the tunnel or tears it down, and a
             // teardown ends the agents' socket so it redials on its own.
@@ -929,6 +954,7 @@ class AppModel {
         if (backend == null) { connect(); return }
         resumedAt = android.os.SystemClock.elapsedRealtime()
         resumePeers()
+        refreshPending()
         if (backend is RelayBackend) {
             agents?.recheckIfUnavailable()
             agents?.redialNow()
@@ -1384,8 +1410,6 @@ class AppModel {
     fun isThreadWorking(thread: ChatThread): Boolean =
         thread.isGenerating || thread.id in generatingIds || thread.id in subagentWorkingIds || thread.id in workingLeadIds
 
-    fun hasActiveSubagent(id: String): Boolean = id in subagentWorkingIds
-
     private fun syncSubagentWorkingIds() {
         val next = buildSet {
             addAll(subagentSnapshotIds)
@@ -1421,20 +1445,34 @@ class AppModel {
         return rest
     }
 
-    suspend fun refreshActiveLeads() {
-        val api = api ?: return
-        val summaries = runCatching { me.yetone.alma.networking.LeadApi(api.backend).all() }.getOrNull() ?: return
-        if (this.api !== api) return
+    suspend fun refreshActiveLeads() = leadFetches.run { refreshActiveLeadsNow() }
+
+    /** False: to be asked again in a while. */
+    private suspend fun refreshActiveLeadsNow(): Boolean {
+        val api = api ?: return true
+        val (summaries, childThreads) = runCatching { me.yetone.alma.networking.LeadApi(api.backend).all() }.getOrElse { err ->
+            if (this.api !== api) return true
+            if (!noLeadsHere(err)) {
+                leadsKnown = false
+                // With the link down, the reconnect asks.
+                return !status.isOnline
+            }
+            emptyList<me.yetone.alma.networking.LeadSummary>() to emptyList()
+        }
+        if (this.api !== api) return true
         val ids = HashSet<String>()
+        val parents = HashMap<String, String>()
         val workingAlma = HashSet<String>()
         val workingHerdr = HashSet<String>()
-        val kids = HashSet<String>()
+        // The ones a lead has put away or handed over are on no lead's list.
+        val kids = HashSet(childThreads)
         for (l in summaries) {
             kids.addAll(l.childThreadIds)
             val active = l.active || l.working > 0 || l.needsYou > 0
             if (l.ref.startsWith("alma:")) {
                 val tid = l.ref.removePrefix("alma:")
                 if (tid.isNotEmpty()) {
+                    for (child in l.childThreadIds) parents[child] = tid
                     if (active) ids.add(tid)
                     if (l.working > 0) workingAlma.add(tid)
                 }
@@ -1444,11 +1482,14 @@ class AppModel {
         }
         if (activeLeadIds != ids) activeLeadIds = ids
         if (workingLeadIds != workingAlma) workingLeadIds = workingAlma
+        liveLeadParents = parents
+        leadsKnown = true
         if (workingHerdrLeadPaneIds != workingHerdr) workingHerdrLeadPaneIds = workingHerdr
         if (leadChildIds != kids) {
             leadChildIds = kids
             newReplies.pruneSuppressed()
         }
+        return true
     }
 
     // Linearizability: monotonic fetch sequences + API-instance identity checks
@@ -1522,8 +1563,12 @@ class AppModel {
 
     /** Tests and screenshots: a loaded chat list with no computer behind it
      *  (iOS devSeedThreads / devSeedUnseen). */
-    fun devSeedThreads(threads: List<ChatThread>, workspaces: List<Workspace>, unseen: Map<String, java.time.Instant> = emptyMap()) {
+    fun devSeedThreads(
+        threads: List<ChatThread>, workspaces: List<Workspace>, unseen: Map<String, java.time.Instant> = emptyMap(),
+        approvals: List<PendingApproval> = emptyList(),
+    ) {
         this.threads = listed(threads)
+        if (approvals.isNotEmpty()) pendingApprovals = approvals
         this.workspaces = workspaces
         threadsLoaded = true
         status = ConnectionStatus.Online
@@ -1670,6 +1715,25 @@ class AppModel {
     }
     private var backgroundModelEdits = 0
     private var backgroundModelSave: kotlinx.coroutines.Job? = null
+
+    /** Settings → Tool calls and Fold thinking (settings/FoldSettings.kt). */
+    fun setFold(change: me.yetone.alma.chat.FoldChange) {
+        settingsFresh = true
+        settingsFetchSeq++ // an answer asked for before this change would show the old value
+        val computer = pairing?.id
+        val saver = foldSaver?.takeIf { it.first == computer }?.second ?: me.yetone.alma.settings.FoldSettingsSaver(
+            scope, { settings }, { settings = it },
+            save = { c -> (api ?: throw me.yetone.alma.networking.ApiError(0, me.yetone.alma.support.L10n.tr("Not connected"))).setFold(c) },
+            current = { pairing?.id == computer },
+            adopt = { adoptSettings(it) },
+            failed = { e -> foldSettingsError = me.yetone.alma.support.ErrorText.of(e, me.yetone.alma.support.L10n.tr("Not connected")) },
+            refresh = { refreshSettings() },
+        ).also { foldSaver = computer to it }
+        saver.set(change)
+    }
+    private var foldSaver: Pair<String?, me.yetone.alma.settings.FoldSettingsSaver>? = null
+    /** Why the last of those changes wasn't saved, until it was read. */
+    var foldSettingsError by mutableStateOf<String?>(null)
 
     private fun saveUISwitch(key: String, on: Boolean) {
         settingsFresh = true
@@ -1832,8 +1896,16 @@ class AppModel {
         return t
     }
 
-    suspend fun deleteThread(id: String) {
-        val api = api ?: return
+    /** Chats a list just let go of, for as long as Undo is on offer. */
+    val undoDelete = me.yetone.alma.threads.UndoDelete(scope) { ids ->
+        val from = api
+        for (id in ids) deleteThread(id, from)
+    }
+
+    /** [from]: the computer the chat is on, when that may have been left since. */
+    suspend fun deleteThread(id: String, from: AlmaApi? = api) {
+        val api = from ?: return
+        if (this.api !== api) { runCatching { api.deleteThread(id) }; return }
         val previous = threads.firstOrNull { it.id == id }
         val previousModel = threadModels[id]
         threadsFetchSeq++
@@ -1934,7 +2006,7 @@ class AppModel {
         val before = threads.firstOrNull { it.id == id } ?: return
         val prev = before.gtdStatus
         if (prev == status) return
-        if (status == "archived" && (before.isGenerating || id in subagentWorkingIds)) return
+        if (status == "archived" && archiveBlocked(before)) return
         val snapshots = buildList {
             add(id to before.raw)
             leadDescendantIds(id).forEach { cid ->
@@ -1963,6 +2035,20 @@ class AppModel {
 
     /** Archive a chat (same `gtdStatus = "archived"` + `archivedFrom` as desktop). */
     suspend fun archiveThread(id: String) = setThreadStatus(id, "archived")
+
+    fun canArchive(t: ChatThread): Boolean = archivable(t, archiveBlocked(t))
+
+    fun archiveBlocked(t: ChatThread): Boolean =
+        isThreadWorking(t) || t.id in archiveHolds
+
+    /** Archives picked chats Leads-first so cascade and Unarchive preserve original statuses. */
+    suspend fun archiveThreads(ids: Set<String>) {
+        val can = threads.filter { it.id in ids && canArchive(it) }.mapTo(HashSet()) { it.id }
+        for (id in leadsFirst(threads, can)) {
+            val t = threads.firstOrNull { it.id == id } ?: continue
+            if (canArchive(t)) archiveThread(id)
+        }
+    }
 
     /** Back out of Archived, under the GTD status it had before
      *  (`metadata.archivedFrom`, Inbox when unknown), as the desktop's
@@ -2224,7 +2310,7 @@ class AppModel {
     private fun latestActivity(t: ChatThread): Instant = heldActivity[t.id]?.takeIf { it.isAfter(t.updatedAt) } ?: t.updatedAt
 
     /** A tapped notification: show this conversation next. */
-    fun open(threadId: String, mac: String? = null, push: Boolean = false) {
+    fun open(threadId: String, mac: String? = null, push: Boolean = false, write: Boolean = false) {
         var threadId = threadId
         val other = if (mac != null && pairing?.pushKey != mac) pairings.firstOrNull { it.pushKey == mac } else null
         if (other != null) {
@@ -2240,6 +2326,8 @@ class AppModel {
         requestedPush = push
         requestedThreadId = threadId
         landOnAnswerThreadId = threadId
+        writeIn = if (write) WriteIn(threadId) else null
+        refreshPending()
     }
 
     /** A finger rests on the row that opens [route] (`design/BeforeTap.kt`):
@@ -2347,6 +2435,15 @@ class AppModel {
                 pendingQuestions = list
             }
             is HandoffEvent.Resolved -> pendingQuestions = pendingQuestions.filter { it.requestId != e.requestId }
+        }
+    }
+
+    /** What waits for an answer, asked again: a card that came while the
+     *  phone slept or its socket was down is there when the chat opens. */
+    private fun refreshPending() {
+        scope.launch {
+            refreshPendingApprovals()
+            refreshPendingQuestions()
         }
     }
 
@@ -2487,6 +2584,8 @@ class AppModel {
                 }
                 Log.app.info("sync_connected; resyncing ${threadModels.size} open threads")
                 status = ConnectionStatus.Online
+                // The Leads may have moved on while the link was down.
+                leadsKnown = false
                 scope.launch { if (threadsLoaded) refreshThreads() else bootstrap() }
                 // The computer may have restarted (into an update, or not)
                 // while the link was down: its version and updater are asked
@@ -2694,6 +2793,46 @@ internal fun isHerdrFollowUp(thread: JsonValue): Boolean {
  *  difference applies to (`api.listing`) keeps every row. */
 internal fun listed(list: List<ChatThread>): List<ChatThread> =
     list.filter { !it.isHidden }.sortedByDescending { it.updatedAt }
+
+internal fun archivable(t: ChatThread, working: Boolean): Boolean = !t.isArchived && !t.isGenerating && !working
+
+/** An older Alma has no leads: an empty answer. */
+internal fun noLeadsHere(err: Throwable): Boolean = (err as? me.yetone.alma.networking.ApiError)?.status == 404
+
+/** The server follows both persisted and live links. Visit each busy chat and ancestor once. */
+internal fun withLeadsAbove(
+    threads: List<ChatThread>, ids: Set<String>, liveParents: Map<String, String> = emptyMap(), known: Boolean = true,
+): Set<String> {
+    val parents = HashMap<String, String>()
+    val held = ids.toHashSet()
+    if (!known) held.addAll(liveParents.values)
+    for (t in threads) {
+        if (t.isGenerating) held.add(t.id)
+        val parent = t.leadParentId ?: continue
+        parents[t.id] = parent
+        if (!known) held.add(parent)
+    }
+    val pending = ArrayDeque(held)
+    while (pending.isNotEmpty()) {
+        val id = pending.removeLast()
+        parents[id]?.let { if (held.add(it)) pending.add(it) }
+        liveParents[id]?.let { if (held.add(it)) pending.add(it) }
+    }
+    return held
+}
+
+internal fun leadsFirst(threads: List<ChatThread>, ids: Set<String>): List<String> {
+    val parents = threads.associate { it.id to it.leadParentId }
+    fun above(id: String): Int {
+        var n = 0; val seen = hashSetOf(id); var up = parents[id]
+        while (up != null && seen.add(up)) {
+            if (up in ids) n++
+            up = parents[up]
+        }
+        return n
+    }
+    return threads.filter { it.id in ids }.map { it.id }.sortedBy(::above)
+}
 
 /** [AppModel.threads] after a thread_created or thread_updated of [t]. A bot
  *  room member's own thread, or a team channel, is never listed, and one that

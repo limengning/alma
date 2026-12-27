@@ -475,6 +475,9 @@ func presendOriginalTokens(orig float64, rows []any) float64 {
 			f, _ := usage.Val(k).(float64)
 			return f
 		}
+		if ct := num("contextTokens"); ct > 0 {
+			return math.Max(orig, ct)
+		}
 		return math.Max(orig, computeTotalContextTokens(num("inputTokens"), num("outputTokens"), num("cachedInputTokens")))
 	}
 	return orig
@@ -823,7 +826,7 @@ func isTruncationSummary(summary string) bool {
 func compactionIndicatorText(count int, orig, comp float64, truncated bool) string {
 	what := strconv.Itoa(count) + " earlier messages were summarized to save context space."
 	if truncated {
-		what = strconv.Itoa(count) + " earlier messages were removed without an AI summary (the summary model failed) to save context space."
+		what = strconv.Itoa(count) + " earlier messages were removed without an AI summary to save context space."
 	}
 	return "---\n\n🗜️ **Context Compacted**\n\n" + what + "\nTokens: " + localeNumber(orig) + " → " + localeNumber(comp) +
 		" (saved ~" + localeNumber(orig-comp) + ")\n\n---"

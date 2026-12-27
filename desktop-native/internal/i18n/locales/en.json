@@ -249,6 +249,8 @@
         "configDescription": "Configure AI provider access information. All data is stored securely locally."
     },
     "chat": {
+        "noModel": "No model is available",
+        "openSettings": "Open Settings",
         "goalStrip": {
             "goalActive": "Goal in progress",
             "goalPaused": "Goal paused",
@@ -380,6 +382,7 @@
             "cancelQuote": "Remove quote",
             "notePlaceholder": "Reply to this passage…"
         },
+        "responseInterrupted": "Response interrupted. The content above may be incomplete; send another message to continue.",
         "workedFor": "Worked for {{duration}}",
         "backgroundAgentsRunning_one": "{{count}} agent still running in the background · continues automatically when it finishes",
         "backgroundAgentsRunning_other": "{{count}} agents still running in the background · continues automatically when they finish",
@@ -520,6 +523,7 @@
             "resumeHint": "Starts a fresh retry from this interruption point.",
             "resumeFailed": "Failed to resume the interrupted task",
             "noOutput": "No output",
+            "noOutputYet": "Nothing written yet",
             "statusCompletedNoOutput": "Task completed with no text output",
             "statusFailedNoDetail": "Task failed with no error details",
             "statusNotFound": "Task not found — it may have been cleaned up",
@@ -1213,6 +1217,7 @@
             "herdrNewWorkspaces": "When that one isn't running, the other is used"
         },
         "language": "Language",
+        "languageSystem": "System",
         "theme": "Theme",
         "save": "Save",
         "cancel": "Cancel",
@@ -1508,7 +1513,7 @@
                 },
                 "progressArchived": "Archived so far: {{exact}} exact · {{expired}} expired · {{similarity}} near-dup · {{llm}} LLM-merged",
                 "dedupAcrossUserIds": "Dedup across user namespaces",
-                "dedupAcrossUserIdsDesc": "When on, identical memories from different channel bridges (Slack, Discord, etc.) collapse into one. Turn off in shared multi-user setups where each namespace must keep its own copy.",
+                "dedupAcrossUserIdsDesc": "When on, a memory learned from a chat channel (Telegram, Discord, etc.) goes if you already have the same one, and one person's accounts keep a single copy. Different people always keep their own.",
                 "exportSnapshot": "Export memory snapshot",
                 "exporting": "Exporting…",
                 "exportFailed": "Export failed",
@@ -1586,6 +1591,19 @@
             "updateAgents": "Update all",
             "agentQueued": "Waiting",
             "agentUpdating": "Updating",
+            "agentAccounts": "Agent accounts",
+            "addAccount": "Add account…",
+            "addAccountTitle": "Add an account",
+            "renameAccount": "Rename account",
+            "removeAccount": "Remove account",
+            "removeAccountTitle": "Remove {{name}}?",
+            "removeAccountDescription": "Its folder stays on the computer, with its login and chats.",
+            "accountSignsIn": "Signs in with its first chat",
+            "accountNamePlaceholder": "Work",
+            "accountsFound": "Already signed in on this computer",
+            "accountDir": "Folder",
+            "accountTaken": "That folder is already another account's.",
+            "accountFolder": "That folder can't be used. Give the full path of a folder just for this account.",
             "herdrEnabled": "Use Herdr",
             "use": {
                 "title": "Use",
@@ -1629,6 +1647,7 @@
             "configureProviders": "Configure Providers",
             "autoDetected": "Auto",
             "autoDetectedDesc": "This model was automatically selected based on your configured providers. You can manually select a different model if preferred.",
+            "automatic": "Pick automatically",
             "recommended": "Recommended",
             "notConfigured": "Tool model not configured",
             "notConfiguredDesc": "Configure a tool model for better thread titles and memory management.",
@@ -1893,7 +1912,7 @@
             "infographicEnabledDesc": "When enabled, injects infographic guidance into the system prompt to encourage AI to generate visualizations. Disabling only removes the guidance; existing infographic blocks will still render normally.",
             "companionEnabled": "Companion persona",
             "sidebarAlmaCard": "Alma card at the top of the sidebar",
-            "autoCollapseReasoning": "Auto-collapse reasoning process",
+            "autoCollapseReasoning": "Fold thinking",
             "autoCollapseReasoningDesc": "When enabled, AI thinking process (e.g., DeepSeek-R1 <think> blocks) will be collapsed by default to keep the chat interface clean.",
             "historyRetentionDays": "History Retention Days",
             "historyRetentionDaysDesc": "Chat records older than the specified days will be automatically deleted (1-365 days)",
@@ -1944,6 +1963,11 @@
                 "allDesc": "Enable all available skills for every conversation",
                 "none": "No Skills",
                 "noneDesc": "Disable skills by default (pure conversation mode)"
+            },
+            "agentFollowUpBehavior": {
+                "title": "Enter while an agent works",
+                "agent": "Hand it to the agent",
+                "stop": "Stop it, then send"
             },
             "followUpBehavior": {
                 "title": "Follow-up messages",
@@ -2042,14 +2066,10 @@
             "largeWindowCorners": "Large Window Corners (26px)",
             "showEditDiffPreview": "Show Edit Diff Preview",
             "showEditDiffPreviewDesc": "Render Edit/Write tool calls as full syntax-highlighted diffs. Disable on low-end hardware to reduce lag — a lightweight summary is shown instead.",
-            "toolCardDefaultExpand": "Tool Card Default Expand",
-            "toolCardDefaultExpandDesc": "Controls how tool cards are expanded by default during generation. Never keeps SubAgent cards folded too.",
+            "toolCardDefaultExpand": "Tool calls",
             "toolCardExpandAuto": "Auto",
-            "toolCardExpandAutoDesc": "Edit/Write/Bash expanded",
-            "toolCardExpandAlways": "Always",
-            "toolCardExpandAlwaysDesc": "All tools expanded",
-            "toolCardExpandNever": "Never",
-            "toolCardExpandNeverDesc": "All tools collapsed",
+            "toolCardExpandAlways": "Expanded",
+            "toolCardExpandNever": "Folded",
             "haptics": "Trackpad Haptics",
             "hapticsDesc": "Feel a tick for every marker you sweep across on the conversation timeline rail (Force Touch trackpads only).",
             "hapticsEnabled": "Enable haptic feedback",
@@ -4051,6 +4071,19 @@
         "git": {
             "title": "Git",
             "commitMessageLanguage": "Commit message language",
+            "defaultRemote": "Default Git remote",
+            "defaultRemoteDesc": "Alma chooses a remote if you leave this blank or the repository lacks this remote.",
+            "defaultBaseBranch": "Default base branch",
+            "defaultBaseBranchDesc": "A project's base branch takes priority. Use HEAD for its current checkout.",
+            "branchPrefix": "Branch prefix",
+            "branchPrefixDesc": "Only applies to branch names Alma generates.",
+            "pushAfterCommit": "Push after commit",
+            "pushAfterCommitDesc": "Automatically push the current branch after a commit in the desktop or web Git panel. Never force push.",
+            "commitInstructions": "Commit message instructions",
+            "commitInstructionsDesc": "Extra instructions for AI-generated commit messages. Up to 4,000 characters.",
+            "instructionsTooLong": "Not saved. Shorten the instructions to 4,000 characters.",
+            "invalidName": "Not saved. Use a valid Git name of at most 100 bytes.",
+            "invalidPrefix": "Not saved. Use a valid branch prefix of at most 99 bytes.",
             "poweredByAlma": "Powered by Alma badge",
             "poweredByAlmaDesc": "PR descriptions, issues and docs Alma writes end with a small badge",
             "leadFixCI": "Send failing CI back to the thread",
@@ -4276,7 +4309,10 @@
             "connect": "Connect",
             "moreProviders": "More providers",
             "failed": "Couldn't connect: {{error}}",
-            "noModels": "No models were found for this provider."
+            "noModels": "No models were found for this provider.",
+            "noEnabledTitle": "No models are enabled",
+            "noEnabledBody": "Enable at least one model in Settings to start chatting.",
+            "enableModels": "Enable models in Settings"
         },
         "heroTitle": "Where shall we begin?",
         "heroSubtitle": "An idea, a half-thought, a paste — Alma takes it from there.",
@@ -5223,6 +5259,7 @@
             "saving": "Saving…"
         },
         "autoWorktreeBaseBranch": "Base Branch",
+        "autoWorktreeBaseBranchDescription": "Enter a branch or HEAD for the project's current checkout. Leave blank to use the default base branch in Advanced or let Alma choose.",
         "refresh": "Refresh"
     },
     "github": {
@@ -5440,7 +5477,7 @@
             "uiWordWrap": "Word Wrap",
             "minimap": "Show Minimap",
             "systemCaret": "System Caret",
-            "toolCardExpand": "Tool Card Default Expand",
+            "toolCardExpand": "Tool Calls: Expanded or Folded",
             "terminalFont": "Terminal Font",
             "persistTerminals": "Persist Terminals",
             "terminalCursorBlink": "Terminal Cursor Blink",
@@ -5821,6 +5858,9 @@
         "tabTools": "Tools",
         "moreTabs": "More tabs",
         "preparingWorkspace": "Preparing workspace…",
+        "noWorkspaceTitle": "No workspace yet",
+        "noWorkspaceDetail": "This chat isn't connected to a folder. Choose one to browse files, see changes, and use the terminal.",
+        "noWorkspaceAction": "Choose Folder…",
         "selectFileToPreview": "Select a file to preview",
         "writing": "Writing...",
         "noFilesYet": "No files yet. AI will create files here.",
@@ -5875,6 +5915,11 @@
         "insertions": "{{n}} insertions(+)",
         "deletions": "{{n}} deletions(-)",
         "failedCreateCommit": "Failed to create commit",
+        "commitPushFailed": "Committed locally. Push failed.",
+        "commitNotPushed": "Committed locally. Add a Git remote before pushing.",
+        "commitBranchChanged": "Committed locally. Check the branch before pushing.",
+        "commitReadFailed": "Committed locally. Check Git history before pushing.",
+        "retryPush": "Retry push",
         "failedGenerateCommitMessage": "Failed to generate commit message",
         "commitMessagePlaceholder": "Commit message...",
         "generateCommitMessage": "Generate commit message with AI",
@@ -6929,6 +6974,7 @@
             "allRead": "All caught up",
             "workingSection": "Working",
             "settled": "Settled",
+            "newWorkspaceOn": "New workspace on {{name}}",
             "groupByWorkspace": "Group by workspace",
             "groupByStatus": "Group by status",
             "wsStyle": "Workspace style",
@@ -6936,6 +6982,7 @@
             "wsStyleCards": "Cards",
             "wsStyleDeck": "Deck",
             "wsStyleDropdown": "Dropdown",
+            "wsStyleTree": "Tree",
             "filterWorkspaces": "Filter workspaces…",
             "noMatchingWorkspaces": "No matching workspaces",
             "useDropdownStyle": "Switch to dropdown",
@@ -7006,7 +7053,16 @@
         "moveToTui": {
             "done": "Moved to the herdr TUI",
             "failed": "Couldn't move it to the herdr TUI: {{error}}",
-            "stayed": "It stayed on Herdr Core: {{why}}"
+            "stayed": "It stayed on Herdr Core: {{why}}",
+            "menu": "Move all to herdr TUI…",
+            "moving": "Moving to the herdr TUI… {{done}}/{{total}}",
+            "moved": "Moved {{count}} to the herdr TUI",
+            "error": "Couldn't move to the herdr TUI",
+            "left": "{{count}} stayed on Herdr Core:",
+            "newOnes": "New workspaces still open in Herdr Core. Settings → General changes that.",
+            "askWhy": "Each reopens there with its conversation. Those at work stay on Herdr Core, and split panes come back as separate tabs.",
+            "askTitle_one": "Move {{count}} chat to the herdr TUI?",
+            "askTitle_other": "Move {{count}} chats to the herdr TUI?"
         },
         "menu": {
             "moveToTui": "Move to herdr TUI",
@@ -7040,17 +7096,19 @@
             "title": "Worktree",
             "on": "New chats get their own worktree",
             "base": "Base branch",
-            "basePlaceholder": "Default branch",
+            "basePlaceholder": "Automatic",
             "failed": "Couldn't change the worktree setting: {{error}}",
             "hint": "worktree",
             "creating": "Creating worktree…",
             "fromBase": "From {{base}}",
             "fromDefault": "From the default branch",
+            "fromSetting": "From the base branch",
             "createFailed": "Couldn't create the worktree",
             "retry": "Try again",
             "without": "Open without worktree",
             "ready": "New worktree chat",
             "readyDefault": "A fresh worktree from the default branch will be created when you send your first message.",
+            "readySetting": "A fresh worktree from the base branch will be created when you send your first message.",
             "readyBase": "A fresh worktree from {{base}} will be created when you send your first message.",
             "opening": "Opening chat…",
             "startingAgent": "Starting {{name}}…",
@@ -7087,9 +7145,20 @@
             "defaultModelOf": "Default · {{model}}",
             "modelTitle": "Model to start on",
             "effortTitle": "Thinking effort",
+            "accountTitle": "Account to start on",
+            "defaultAccount": "Default account",
+            "manageAccounts": "Manage accounts…",
+            "accountOf": "Account: {{name}}",
             "defaultEffort": "Default",
             "search": "Search models",
             "noModels": "No models found",
+            "problem": {
+                "missing": "{{name}} isn't installed there",
+                "timeout": "{{command}} took too long",
+                "empty": "{{command}} listed no models",
+                "failed": "{{command}} failed",
+                "failedWith": "{{command}} failed: {{detail}}"
+            },
             "recent": "Recent",
             "other": "Other",
             "custom": "Custom",
@@ -7167,9 +7236,8 @@
             }
         },
         "migrate": {
-            "prompt": "{{count}} chats are on the old herdr",
             "why": "Herdr Core fits each terminal to the window, and each chat reopens with its conversation. Moved chats leave the herdr TUI: in a terminal, run hc to attach to them.",
-            "start": "Move to Herdr Core",
+            "start": "Move to Herdr Core…",
             "again": "Move the rest",
             "moving": "Moving to Herdr Core… {{done}}/{{total}}",
             "done": "Moved {{count}} to Herdr Core",
@@ -7182,7 +7250,16 @@
             "all": "Every chat is on Herdr Core",
             "waiting": "{{count}} chats will move to Herdr Core",
             "waitingWhy": "Each moves once it has been idle for a few minutes.",
-            "stuck": "{{count}} chats can't move to Herdr Core"
+            "stuck": "{{count}} chats can't move to Herdr Core",
+            "account": "on another account",
+            "menu": "Move all to Herdr Core…",
+            "ok": "Move",
+            "back": "Move back…",
+            "askWhy": "They leave the herdr TUI, and each reopens on Herdr Core with its conversation. In a terminal, run hc to attach to them. You can move them back at any time.",
+            "prompt_one": "{{count}} chat is in the herdr TUI",
+            "prompt_other": "{{count}} chats are in the herdr TUI",
+            "askTitle_one": "Move {{count}} chat to Herdr Core?",
+            "askTitle_other": "Move {{count}} chats to Herdr Core?"
         },
         "empty": {
             "connecting": "Connecting…",
@@ -7191,8 +7268,8 @@
             "tooOld": "Update Alma on that computer to use its agents here.",
             "offline": "herdr isn't running",
             "offlineDetail": "Start herdr on that computer and its agents show up here.",
-            "noWorkspaces": "No workspaces",
-            "noWorkspacesDetail": "Start one to run an agent in a folder."
+            "noWorkspaces": "No workspaces yet",
+            "noWorkspacesDetail": "Create a workspace for a folder first, then start an agent in it."
         },
         "status": {
             "blocked": "Needs input",
@@ -7236,7 +7313,7 @@
             "nothingWorking": "No agent is working",
             "nothingWorkingDetail": "Agents busy with a turn show up here.",
             "noAgents": "No agents yet",
-            "noAgentsDetail": "Start one with the new-tab button at the top of the sidebar."
+            "noAgentsDetail": "Start one in a workspace with the new-tab button at the top of the sidebar."
         },
         "remoteBrowser": {
             "title": "Remote Browser",
@@ -7405,6 +7482,7 @@
             "sentWhileWorking": "Sent while working",
             "quote": "Quote",
             "recap": "Recap",
+            "recapAsk": "Original request: {{ask}}",
             "teammateMessage": "Message from @{{name}}",
             "thinking": "Thinking",
             "thought": "Thought",
@@ -7443,7 +7521,8 @@
             "suggestionHint": "Click to send. Right-click to edit first.",
             "interruptHint": "{{keys}} stops the agent and sends",
             "blocked": "{{name}} is waiting for you to confirm an action. Answer it above first.",
-            "blockedScreen": "{{name}} is waiting on a choice in its terminal. Answer it there first."
+            "blockedScreen": "{{name}} is waiting on a choice in its terminal. Answer it there first.",
+            "openElsewhere": "This conversation is open in another app, such as ChatGPT on that computer, so Codex can't write to it here. Close it there, then send again."
         },
         "annotate": {
             "action": "Annotate",
@@ -7869,6 +7948,11 @@
         "downloadTable": "Download table"
     },
     "lead": {
+        "note": {
+            "threads_one": "{{count}} thread reported",
+            "threads_other": "{{count}} threads reported",
+            "report": "Thread report"
+        },
         "title": "Lead",
         "openPanel": "Open the lead",
         "mode": "Lead mode",
@@ -7945,6 +8029,10 @@
         }
     },
     "legion": {
+        "note": {
+            "brief": "Operation brief",
+            "update": "Operation update"
+        },
         "title": "Legion",
         "unavailable": "Legion needs a newer Alma server",
         "empty": {
@@ -8191,7 +8279,10 @@
             "title": "asks",
             "raise": "Raise the budget",
             "end": "End here",
-            "onceMore": "Once more"
+            "onceMore": "Once more",
+            "own": "Answer in your own words…",
+            "other": "Other…",
+            "close": "Already answered in the chat"
         },
         "feed": {
             "more": "{{n}} earlier",
@@ -8246,6 +8337,7 @@
             "open": "Open the battle",
             "round": "Round {{n}}/{{of}}",
             "asks": "{{n}} asking",
+            "member": "{{name}} asks",
             "commander": "Commander"
         },
         "dock": {
@@ -8291,6 +8383,7 @@
             "botsWithNew": "Bots ({{count}} new)",
             "rooms": "Rooms",
             "newRoom": "New room",
+            "resetOrder": "Restore Default Order",
             "newRoomWith": "New room with @{{slug}}",
             "viewBubbles": "Show DMs as Bubbles",
             "viewChat": "Show DMs in the Chat View"

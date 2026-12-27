@@ -158,6 +158,7 @@ class ReplyKeepAlive : Service() {
             if (watching) return
             watching = true
             val c = context.applicationContext
+            XiaomiFocus.ask(c, app.scope)
             app.scope.launch {
                 // ALMA_DEV_KEEPALIVE=1 holds it on, to test without a real turn.
                 val pinned = me.yetone.alma.support.DevFlags.env("ALMA_DEV_KEEPALIVE") == "1"
@@ -218,7 +219,8 @@ class ReplyKeepAlive : Service() {
                 .onFailure { Log.app.error("keep-alive refused: ${it.message}") }
         }
 
-        internal fun notification(c: Context, s: ReplyLive): Notification {
+        /** [fields]: this phone shows a button that takes words in the shade. */
+        internal fun notification(c: Context, s: ReplyLive, fields: Boolean = !LiveUpdate.hidesFields() && !XiaomiFocus.on): Notification {
             val nm = c.getSystemService(NotificationManager::class.java)
             if (nm != null && nm.getNotificationChannel(CHANNEL) == null) {
                 nm.createNotificationChannel(
@@ -249,9 +251,9 @@ class ReplyKeepAlive : Service() {
                 .setOnlyAlertOnce(true)
                 .setSilent(true)
                 .setShowWhen(false)
-                .apply { LiveUpdate.face(c)?.let { setLargeIcon(it) } }
                 .apply { if (said != null) setRemoteInputHistory(arrayOf(said)) }
-                .apply { if (s.waiting != null) setColor(0xFFFF9500.toInt()) else if (!s.done) setProgress(0, 0, true) }
+                .setColor(if (s.waiting != null) LiveUpdate.WAITING else LiveUpdate.ink(c))
+                .apply { if (s.waiting == null && !s.done) setProgress(0, 0, true) }
                 .setContentIntent(PendingIntent.getActivity(c, NOTIFICATION_ID, tap, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
                 .apply {
                     if (s.waiting == ReplyLive.Waiting.Approval && s.ask != null) ApprovalActions.add(this, c, s.ask, s.mac)
@@ -259,7 +261,12 @@ class ReplyKeepAlive : Service() {
                     if (id != null && s.waiting == null && !s.done) {
                         val stop = Intent(c, ReplyKeepAlive::class.java).setAction(ACTION_STOP_REPLY).putExtra(EXTRA_THREAD, id)
                         addAction(0, L10n.tr("Stop"), PendingIntent.getService(c, NOTIFICATION_ID + 1, stop, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
-                        if (s.canReply) {
+                        if (s.canReply && !fields) {
+                            val write = Intent(c, AlmaActivity::class.java)
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP).setAction(PushInfo.ACTION_OPEN)
+                            PushInfo(id, "reply", s.mac, write = true).into(write)
+                            addAction(0, L10n.tr("Reply"), PendingIntent.getActivity(c, NOTIFICATION_ID + 3, write, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
+                        } else if (s.canReply) {
                             val answer = Intent(c, ReplyKeepAlive::class.java).setAction(ACTION_REPLY).putExtra(EXTRA_THREAD, id)
                             val pi = PendingIntent.getService(c, NOTIFICATION_ID + 2, answer, PendingIntent.FLAG_UPDATE_CURRENT or (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0))
                             addAction(NotificationCompat.Action.Builder(0, L10n.tr("Reply"), pi)
@@ -273,7 +280,7 @@ class ReplyKeepAlive : Service() {
                 s.waiting != null -> L10n.tr("Needs you")
                 else -> s.step?.chip() ?: L10n.tr("Replying")
             }
-            return LiveUpdate.request(b, chip).build()
+            return XiaomiFocus.paint(c, LiveUpdate.request(b, chip).build(), chip, waiting = s.waiting != null)
         }
 
         /** Sends [text] into chat [id] as its composer would: into the turn
