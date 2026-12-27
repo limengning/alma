@@ -84,6 +84,7 @@ export class AppModel implements ThreadHost {
   connectionEpoch: number = 0;
   lightboxUrl: string | null = null;
   tableMarkdown: string | null = null;
+  mermaidCode: string | null = null;
   browserUrl: string | null = null;
   foreground: boolean = true;
   notificationsEnabled: boolean | null = null;
@@ -246,6 +247,22 @@ export class AppModel implements ThreadHost {
       return;
     }
     this.tableMarkdown = null;
+    this.notify();
+  }
+
+  openMermaid(code: string): void {
+    if (code.trim().length === 0) {
+      return;
+    }
+    this.mermaidCode = code;
+    this.notify();
+  }
+
+  closeMermaid(): void {
+    if (this.mermaidCode === null) {
+      return;
+    }
+    this.mermaidCode = null;
     this.notify();
   }
 

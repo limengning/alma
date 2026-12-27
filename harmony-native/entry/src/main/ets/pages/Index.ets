@@ -2,6 +2,7 @@ import { AppModel } from '../core/AppModel';
 import { ChatView } from '../ui/ChatView';
 import { ImageViewer } from '../ui/ImageViewer';
 import { InAppBrowser } from '../ui/InAppBrowser';
+import { MermaidViewer } from '../ui/Mermaid';
 import { PairingView } from '../ui/PairingView';
 import { SettingsView } from '../ui/SettingsView';
 import { TableViewer } from '../ui/TableViewer';
@@ -71,6 +72,13 @@ struct Index {
     return this.app.browserUrl ?? '';
   }
 
+  private mermaidCode(): string {
+    if (this.tick < 0) {
+      return '';
+    }
+    return this.app.mermaidCode ?? '';
+  }
+
   onBackPress(): boolean {
     if (this.browserUrl().length > 0) {
       this.app.closeBrowser();
@@ -78,6 +86,10 @@ struct Index {
     }
     if (this.tableMarkdown().length > 0) {
       this.app.closeTable();
+      return true;
+    }
+    if (this.mermaidCode().length > 0) {
+      this.app.closeMermaid();
       return true;
     }
     if (this.app.lightboxUrl !== null) {
@@ -109,6 +121,10 @@ struct Index {
       if (this.browserUrl().length > 0) {
         InAppBrowser({ url: this.browserUrl(), dark: this.darkMode() })
           .zIndex(12)
+      }
+      if (this.mermaidCode().length > 0) {
+        MermaidViewer({ code: this.mermaidCode(), dark: this.darkMode() })
+          .zIndex(13)
       }
     }
     .width('100%')

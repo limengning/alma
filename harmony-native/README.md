@@ -14,7 +14,7 @@ third-party ohpm dependencies.
 **Build and runtime verified:** built with the locally installed DevEco
 Studio 26.0.1 toolchain (API 26 SDK, hvigor 6.26.22) without ArkTS compiler
 errors. The debug build produced
-`entry/build/default/outputs/default/entry-default-unsigned.hap` (~2.0 MB).
+`entry/build/default/outputs/default/entry-default-unsigned.hap` (~5.0 MB).
 The HAP was installed and run on the local Mate 90 Pro emulator (API 26) via
 `hdc install -r` against isolated Alma test servers (ports 23101/23102) with
 a local mock OpenAI provider. Verified flows: direct HTTP/WS pairing (cold
@@ -31,7 +31,13 @@ Ported iOS features verified on the emulator: full Markdown rendering
 (headings, inline formatting, links/autolinks opening the in-app browser,
 blockquotes, lists, syntax-highlighted fenced code with Copy, pipe tables with
 wrapped/aligned cells, horizontal scrolling and an Expand bar, inline `data:`
-and remote images), the full-screen table viewer (sticky header, vertical and
+and remote images), Mermaid diagram rendering for closed ```mermaid fences
+(flowcharts with CJK labels and sequence diagrams rendered inline by bundled
+`mermaid.min.js` in an ArkWeb page with measured height, Code/Diagram toggle,
+Copy with Copied feedback, fallback to the code block when Mermaid cannot
+parse the fence, light/dark diagram themes, and tap-to-open full-screen
+viewer with a floating Close button or system Back), the full-screen table
+viewer (sticky header, vertical and
 horizontal scrolling, Copy Markdown / Copy TSV menu with Copied feedback,
 close via × or system Back), the in-app browser (ArkWeb page loading with a
 progress line, floating Close / Back / Forward / More controls, Reload / Copy
@@ -63,8 +69,10 @@ successful camera capture and gallery photo selection (the emulator has no
 camera and an empty gallery; their error handling was verified), clipboard
 image paste success (only the empty-clipboard path was exercised), remote
 image disk-cache offline reuse and 500 MB eviction (implemented but not
-exercised offline), the clipboard contents copied by the table/browser
-menus (only the Copied feedback was verified, not pasting them back), the
+exercised offline), the clipboard contents copied by the table/browser/Mermaid
+controls (only the Copied feedback was verified, not pasting them back), the
+pinch zoom of the full-screen Mermaid viewer (zoom is enabled; the emulator
+UITest tooling has no pinch gesture), the
 Open in Browser and `mailto:` handoff to another app, the Asset Store
 unavailable/preferences-fallback path
 (Asset Store worked on the emulator), the `403 device_revoked` flow, and the
@@ -178,7 +186,9 @@ harmony-native/
   hvigor/hvigor-config.json5       hvigor config
   entry/build-profile.json5        entry module build config
   entry/src/main/module.json5      EntryAbility, permissions, deep-link skill
-  entry/src/main/resources/        strings, colors, icons, main_pages
+  entry/src/main/resources/        strings, colors, icons, main_pages, rawfile
+  entry/src/main/resources/rawfile/mermaid/
+                                   bundled mermaid.min.js and renderer page
   entry/src/main/ets/
     entryability/EntryAbility.ets  store init, deep links, theme sync, window
     pages/Index.ets                root state switch: pairing/settings/chat/threads
@@ -208,11 +218,13 @@ harmony-native/
       Json.ets                     custom JSON parser/writer
       Errors.ets                   relay/API error types
       AppModel.ets                 app session: pairings, backend, threads, models,
-                                   notifications, lightbox, table viewer, browser,
-                                   foreground lifecycle
+                                   notifications, lightbox, table viewer, Mermaid
+                                   viewer, browser, foreground lifecycle
     ui/
       Theme.ets                    light/dark palette, spacing, time/token format
       MarkdownText.ets             full Markdown parser/renderer (code, tables, images)
+      CodeBlock.ets                fenced code block header, highlighting, Copy
+      Mermaid.ets                  ArkWeb Mermaid diagram block + full-screen viewer
       Highlighter.ets              syntax highlighting for fenced code languages
       RemoteImage.ets              async image component with retry + lightbox tap
       ImageViewer.ets              full-screen zoom/pan lightbox
@@ -307,9 +319,19 @@ the root `Index` stack expands its background into the bottom system area
 
 `MarkdownText.ets` is a custom parser/renderer covering ATX headings,
 horizontal rules, blockquotes, bullet/numbered lists, fenced code blocks
-(```/~~~) with language labels and a Copy button, and pipe tables. Fenced
-code is syntax highlighted by `Highlighter.ets` for common C-like, scripting,
-shell, SQL, JSON/YAML/XML/HTML/CSS, diff and Markdown languages. Tables
+(```/~~~) with language labels and a Copy button (rendered by
+`CodeBlock.ets`), and pipe tables. Closed ```mermaid fences render through
+`Mermaid.ets` instead: an inline, non-interactive ArkWeb `Web` component loads
+the bundled `rawfile/mermaid/index.html` with `mermaid.min.js`, receiving its
+JSON config through the URL fragment and reporting measured size or parse
+errors back over `console` markers. Blocks cache measured heights and
+parse-failed keys, show a spinner while rendering, fall back to the normal code
+block when Mermaid rejects the fence, and keep unclosed (streaming) fences as
+code until the closing marker arrives. The header offers Code / Diagram and
+Copy (Copied feedback); tapping the diagram opens `MermaidViewer` full screen
+with a floating Close button or system Back. Fenced code is syntax
+highlighted by `Highlighter.ets` for common C-like, scripting, shell, SQL,
+JSON/YAML/XML/HTML/CSS, diff and Markdown languages. Tables
 support escaped pipes and alignment; cells wrap to computed column widths and
 the table scrolls horizontally when wider than the bubble. Each inline table
 carries a header bar with its `columns × rows` dimensions (header included)
@@ -330,9 +352,10 @@ with Reload, Copy Link and Open in Browser. Main-frame load errors show a
 "Couldn't load this page" overlay with the error string, Retry and Open in
 Browser. Requests for non-web schemes (`mailto:`, `tel:`, custom schemes) are
 intercepted with `onLoadIntercept` and handed to `ctx.openLink`; the page
-stays where it was. Close via × or system Back dismisses the overlay. Both
-overlays sit above the chat in `Index.ets` (table zIndex 11, browser 12) and
-system Back closes browser, then table, then lightbox.
+stays where it was. Close via × or system Back dismisses the overlay. All
+overlays sit above the chat in `Index.ets` (lightbox 10, table 11, browser 12,
+Mermaid 13) and system Back closes browser, then table, then Mermaid, then
+lightbox.
 
 Markdown images and image attachments render through `RemoteImage`, which
 decodes `data:` URLs locally or loads bytes through `AlmaAPI.imageBytes`
@@ -407,7 +430,9 @@ delivered (remote push through a relay or Mac is not implemented).
   duration, tool cards (name, running/done/failed, completion result,
   streaming stdout/stderr, input/output expansion), Markdown rendering
   (headings, inline styles, links in the in-app browser, quotes, lists,
-  highlighted code blocks with Copy, pipe tables with cell layout, horizontal
+  highlighted code blocks with Copy, Mermaid fences rendered as inline
+  diagrams with Code/Diagram toggle and Copy plus a full-screen viewer,
+  pipe tables with cell layout, horizontal
   scrolling and full-screen Expand viewer with Copy Markdown / Copy TSV,
   inline `data:`/remote images), file cards that open in the system viewer,
   in-app browser overlay with progress line, Back / Forward, Reload, Copy
@@ -462,8 +487,8 @@ delivered (remote push through a relay or Mac is not implemented).
   Asset Store is unavailable.
 - Navigation: pairing → thread list → chat; settings; hardware/system theme
   changes; app state kept in `AppModel` across views; lightbox, full-screen
-  table viewer and in-app browser close on system Back (browser → table →
-  lightbox overlay order).
+  table viewer, in-app browser and Mermaid viewer close on system Back
+  (browser → table → Mermaid → lightbox overlay order).
 
 ## Not ported from ios-native yet
 
@@ -476,9 +501,8 @@ intentionally skipped and can be added later:
 - Speech features beyond voice messages: keyboard dictation / speech
   recognition, voice-note transcription, and read-aloud / TTS of assistant
   replies.
-- Image annotation/editing before sending, Markdown Mermaid blocks, link
-  preview cards, and video/file download UI beyond the open-in-system-viewer
-  card.
+- Image annotation/editing before sending, link preview cards, and video/file
+  download UI beyond the open-in-system-viewer card.
 - Remote push notifications when the app process is killed (the Mac/relay
   push path and APNs-equivalent service), widgets, Live Activities-style
   ongoing notifications, share sheet/import/export, live translation,
