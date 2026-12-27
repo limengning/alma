@@ -1,5 +1,6 @@
 import { webSocket } from '@kit.NetworkKit';
 import { BusinessError } from '@kit.BasicServicesKit';
+import { hilog } from '@kit.PerformanceAnalysisKit';
 import {
   base64UrlDecode,
   base64UrlEncode,
@@ -76,6 +77,7 @@ class WsConn {
   private openReject: ((e: Error) => void) | null = null;
   private events: WsEvent[] = [];
   private eventWaiter: ((ev: WsEvent) => void) | null = null;
+  private sendChain: Promise<void> = Promise.resolve();
 
   constructor(url: string) {
     this.openPromise = new Promise<void>((resolve, reject) => {
@@ -140,6 +142,7 @@ class WsConn {
     }
     this.closedEventSent = true;
     this.closeReason = reason;
+    hilog.error(0x0000, 'AlmaRelay', 'ws closed: %{public}s', reason);
     const rj = this.openReject;
     this.openResolve = null;
     this.openReject = null;
@@ -177,14 +180,23 @@ class WsConn {
     });
   }
 
+  private enqueueSend(run: () => Promise<void>): Promise<void> {
+    const next = this.sendChain.then(run);
+    this.sendChain = next.catch((e: Error) => {
+    });
+    return next;
+  }
+
   async sendText(text: string): Promise<void> {
     if (this.closedEventSent) {
       throw new Error('Relay tunnel closed');
     }
-    const ok = await this.ws.send(text);
-    if (!ok) {
-      throw new Error('WebSocket send failed');
-    }
+    await this.enqueueSend(async () => {
+      const ok = await this.ws.send(text);
+      if (!ok) {
+        throw new Error('WebSocket send failed');
+      }
+    });
   }
 
   async sendBinary(data: Uint8Array): Promise<void> {
@@ -194,10 +206,12 @@ class WsConn {
     const buf = new ArrayBuffer(data.length);
     const view = new Uint8Array(buf);
     view.set(data);
-    const ok = await this.ws.send(buf);
-    if (!ok) {
-      throw new Error('WebSocket send failed');
-    }
+    await this.enqueueSend(async () => {
+      const ok = await this.ws.send(buf);
+      if (!ok) {
+        throw new Error('WebSocket send failed');
+      }
+    });
   }
 
   close(): void {
@@ -865,6 +879,7 @@ export class RelayTunnel {
     try {
       await socket.waitOpen();
     } catch (e) {
+      hilog.error(0x0000, 'AlmaRelay', 'handshake: socket never opened: %{public}s', errorMessage(e));
       throw new DialError('unreachable', errorMessage(e), -1);
     }
     const eph = EccKey.generate();
@@ -885,6 +900,7 @@ export class RelayTunnel {
     while (true) {
       const ev = await socket.next();
       if (ev.kind === WsEvent.CLOSED) {
+        hilog.error(0x0000, 'AlmaRelay', 'handshake: closed before responder hi: %{public}s', ev.reason);
         throw new DialError('failed', 'Relay tunnel closed', -1);
       }
       if (ev.kind !== WsEvent.TEXT) {
@@ -912,9 +928,13 @@ export class RelayTunnel {
         try {
           keys = deriveSessionKeys(eph, epk, code, eph.pubRaw, epk, myNonce, n);
         } catch (e) {
+          hilog.error(0x0000, 'AlmaRelay',
+            'derive failed: epk.len=%{public}d epk[0]=%{public}d pub.len=%{public}d n.len=%{public}d code.len=%{public}d err=%{public}s',
+            epk.length, epk[0], eph.pubRaw.length, n.length, code.length, errorMessage(e));
           throw new DialError('failed', 'Handshake failed: ' + errorMessage(e), -1);
         }
         if (!timingSafeEqual(cr, keys.confirmResponder)) {
+          hilog.error(0x0000, 'AlmaRelay', 'confirm mismatch: cr.len=%{public}d confirm.len=%{public}d', cr.length, keys.confirmResponder.length);
           const errFrame = new Map<string, J>();
           errFrame.set('t', J.vStr('err'));
           errFrame.set('message', J.vStr('auth-failed'));
@@ -948,6 +968,7 @@ export class RelayTunnel {
       }
       if (t === 'err') {
         const msg = obj.str('message') ?? 'unknown';
+        hilog.error(0x0000, 'AlmaRelay', 'peer rejected handshake: %{public}s', msg);
         if (msg === 'pairing-replaced') {
           const proofText = obj.str('proof');
           const proof = proofText === null ? null : base64UrlDecode(proofText);
@@ -975,6 +996,7 @@ export class RelayTunnel {
     this.resolveReady();
     const sock = link.socket;
     this.receiveLoop(sock, myEpoch).catch((e: Error) => {
+      hilog.error(0x0000, 'AlmaRelay', 'receive loop crashed: %{public}s', errorMessage(e));
     });
   }
 
@@ -1026,6 +1048,7 @@ export class RelayTunnel {
   }
 
   private teardown(reason: string): void {
+    hilog.error(0x0000, 'AlmaRelay', 'tunnel teardown: %{public}s', reason);
     this.epoch++;
     const cancel = this.activeDialCancel;
     this.activeDialCancel = null;
@@ -1155,9 +1178,11 @@ export class RelayTunnel {
     const tJ = frame.get('t');
     const t = tJ === undefined ? '' : (tJ.asString() ?? '');
     if (t === 'sync') {
+      hilog.info(0x0000, 'AlmaRelay', 'sync received, replying synced');
       const reply = new Map<string, J>();
       reply.set('t', J.vStr('synced'));
       this.sendFrame(reply).catch((e: Error) => {
+        hilog.error(0x0000, 'AlmaRelay', 'synced send failed: %{public}s', errorMessage(e));
       });
       return;
     }

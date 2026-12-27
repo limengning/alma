@@ -7,3 +7,4 @@ build
 *.hsp
 *.har
 local.properties
+.sign

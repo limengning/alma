@@ -13,9 +13,7 @@ import {
 import { RelayError } from './Errors';
 
 const PROTOCOL_LABEL: string = 'alma-relay-e2e/v1';
-const P256_SPKI_PREFIX: Uint8Array = new Uint8Array([
-  48, 89, 48, 19, 6, 7, 42, 134, 72, 206, 61, 2, 1, 6, 8, 42, 134, 72, 206, 61, 3, 1, 7, 3, 66, 0, 4
-]);
+const ECC_CURVE: string = 'NID_X9_62_prime256v1';
 
 export function randomBytes(len: number): Uint8Array {
   const rand = cryptoFramework.createRandom();
@@ -58,12 +56,16 @@ export class EccKey {
     if (peerRaw.length !== 65 || peerRaw[0] !== 0x04) {
       throw new RelayError('crypto', 'Unexpected peer public key');
     }
-    const der = concatBytes([P256_SPKI_PREFIX, peerRaw]);
-    const blob: cryptoFramework.DataBlob = { data: der };
-    const gen = cryptoFramework.createAsyKeyGenerator('ECC256');
-    const peerPair: cryptoFramework.KeyPair = gen.convertKeySync(blob, null);
+    const point = cryptoFramework.ECCKeyUtil.convertPoint(ECC_CURVE, peerRaw);
+    const spec: cryptoFramework.ECCPubKeySpec = {
+      algName: 'ECC',
+      specType: cryptoFramework.AsyKeySpecType.PUBLIC_KEY_SPEC,
+      params: cryptoFramework.ECCKeyUtil.genECCCommonParamsSpec(ECC_CURVE),
+      pk: point
+    };
+    const peerPub = cryptoFramework.createAsyKeyGeneratorBySpec(spec).generatePubKeySync();
     const ka = cryptoFramework.createKeyAgreement('ECC256');
-    const secret: cryptoFramework.DataBlob = ka.generateSecretSync(this.pair.priKey, peerPair.pubKey);
+    const secret: cryptoFramework.DataBlob = ka.generateSecretSync(this.pair.priKey, peerPub);
     return copyBytes(secret.data);
   }
 }

@@ -96,6 +96,17 @@ struct Index {
       this.app.closeLightbox();
       return true;
     }
+    if (this.tick < 0) {
+      return false;
+    }
+    if (this.app.settingsOpen) {
+      this.app.closeSettings();
+      return true;
+    }
+    if (this.app.openThreadId !== null) {
+      this.app.closeThread();
+      return true;
+    }
     return false;
   }
 

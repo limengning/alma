@@ -68,6 +68,15 @@ function stringField(obj: Object, key: string): string {
   return '';
 }
 
+function numberField(obj: Object, key: string): number {
+  const rec = obj as Record<string, Object>;
+  const v = rec[key];
+  if (typeof v === 'number') {
+    return v as number;
+  }
+  return -1;
+}
+
 export function errorMessage(e: Object | null | undefined): string {
   if (e === null || e === undefined) {
     return 'Unknown error';
@@ -77,7 +86,11 @@ export function errorMessage(e: Object | null | undefined): string {
     if (msg !== undefined && msg !== null && msg.length > 0) {
       return msg;
     }
+    const numCode = numberField(e, 'code');
     const name = e.name;
+    if (numCode >= 0) {
+      return (name.length > 0 ? name : 'Error') + ' code ' + numCode.toString();
+    }
     return name.length > 0 ? name : 'Unknown error';
   }
   if (typeof e === 'string') {
@@ -89,6 +102,10 @@ export function errorMessage(e: Object | null | undefined): string {
     if (s.length > 0) {
       return s;
     }
+  }
+  const numCode = numberField(e, 'code');
+  if (numCode >= 0) {
+    return 'Request failed (code ' + numCode.toString() + ')';
   }
   const code = stringField(e, 'code');
   if (code.length > 0) {
