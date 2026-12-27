@@ -15,6 +15,7 @@ import {
   VoiceNote
 } from './Models';
 import { ThreadLedger } from './ThreadLedger';
+import { ThreadCache } from './ThreadCache';
 import { SendOutbox, SendSettle, SendSettleDecision, StreamPacer, RetryStatus, RetryParseResult } from './Support';
 import { GenerateRequest, ThreadEvent, ThreadSocket } from './ThreadSocket';
 import { VoiceNoteFiles } from './VoiceNotes';
@@ -166,6 +167,7 @@ export class ThreadModel {
   compactionSavedTokens: number = 0;
   compactionError: string | null = null;
   private compactionTimer: number = -1;
+  private cacheSaveTimer: number = -1;
 
   contextUsage: ContextUsage | null = null;
 
@@ -226,6 +228,16 @@ export class ThreadModel {
       this.thread = this.lookupThread(threadId);
       if (this.thread !== null && this.thread.isGenerating) {
         this.isGenerating = true;
+      }
+      const cached = new ThreadCache(this.mac).conversation(threadId);
+      if (cached !== null && cached.messages.length > 0 && !this.loaded &&
+        this.loadError === null && this.messages.length === 0) {
+        if (this.thread === null) {
+          this.thread = cached.thread;
+        }
+        this.messages = cached.messages.slice();
+        this.takeServerPath(cached.thread.activePath);
+        this.fromCache = true;
       }
       this.load();
     } else {
@@ -516,6 +528,31 @@ export class ThreadModel {
     this.activePath = merged !== null ? merged : serverPath.slice();
   }
 
+  private saveCache(): void {
+    if (!this.loaded || this.thread === null) {
+      return;
+    }
+    new ThreadCache(this.mac).saveConversation(this.thread, this.messages);
+  }
+
+  private scheduleCacheSave(): void {
+    if (this.cacheSaveTimer >= 0) {
+      clearTimeout(this.cacheSaveTimer);
+    }
+    this.cacheSaveTimer = setTimeout(() => {
+      this.cacheSaveTimer = -1;
+      this.saveCache();
+    }, 1000);
+  }
+
+  flushCache(): void {
+    if (this.cacheSaveTimer >= 0) {
+      clearTimeout(this.cacheSaveTimer);
+      this.cacheSaveTimer = -1;
+      this.saveCache();
+    }
+  }
+
   private mergeLive(m: ChatMessage): void {
     const before = this.messages.length;
     this.ledger.merge(m, this.messages);
@@ -617,6 +654,7 @@ export class ThreadModel {
       this.refreshFailed = false;
       this.refreshRetries = 0;
       this.cancelRefreshTimer();
+      this.saveCache();
       if (firstLoad) {
         this.restoreOutbox(snapshot);
       }
@@ -625,6 +663,7 @@ export class ThreadModel {
     } catch (e) {
       const status = e instanceof APIError ? e.status : -1;
       if (status === 404) {
+        new ThreadCache(this.mac).remove(this.threadId);
         if (this.fromCache && !this.hasPendingWork()) {
           this.fromCache = false;
           this.messages = [];
@@ -1643,6 +1682,7 @@ export class ThreadModel {
     this.gapResync.resetAll();
     this.notify();
     this.drainQueue();
+    this.scheduleCacheSave();
   }
 
   replyFinished(at: number): void {
@@ -1757,6 +1797,7 @@ export class ThreadModel {
         this.gapResync.resetAll();
         this.turnEndTick++;
         this.drainQueue();
+        this.scheduleCacheSave();
       }
       return;
     }
@@ -1939,6 +1980,7 @@ export class ThreadModel {
       this.removeMessage(id);
       this.accumulators.delete(id);
       this.earlyDeltas.delete(id);
+      this.scheduleCacheSave();
       return;
     }
     if (e.type === 'message_rollback') {
@@ -1947,14 +1989,15 @@ export class ThreadModel {
         const ids = e.data.arr('deletedMessageIds');
         if (ids !== null) {
           for (const item of ids) {
-            const id = item.asString();
-            if (id === null) {
+            const itemId = item.asString();
+            if (itemId === null) {
               continue;
             }
-            this.ledger.addTombstone(id);
-            this.removeMessage(id);
-            this.accumulators.delete(id);
+            this.ledger.addTombstone(itemId);
+            this.removeMessage(itemId);
+            this.accumulators.delete(itemId);
           }
+          this.scheduleCacheSave();
         }
       }
       return;
@@ -1979,6 +2022,7 @@ export class ThreadModel {
         }
         this.takeServerPath(t.activePath, mergedPath);
       }
+      this.scheduleCacheSave();
       return;
     }
     if (e.type === 'thread_workspace_set') {
@@ -1986,6 +2030,7 @@ export class ThreadModel {
       const ws = e.data.str('workspaceId');
       if (id === this.threadId && ws !== null && ws.length > 0 && this.thread !== null) {
         this.thread.workspaceId = ws;
+        this.scheduleCacheSave();
       }
       return;
     }
@@ -2007,6 +2052,7 @@ export class ThreadModel {
       if (this.queued.length > 0) {
         this.holdQueue = true;
       }
+      this.scheduleCacheSave();
       return;
     }
     if (e.type === 'generation_stopped') {
@@ -2026,12 +2072,14 @@ export class ThreadModel {
         this.finalizeStreaming(id);
       }
       this.turnEndTick++;
+      this.scheduleCacheSave();
       return;
     }
     if (e.type === 'title_generated') {
       const title = e.data.str('title');
       if (title !== null && this.thread !== null) {
         this.thread.title = title;
+        this.scheduleCacheSave();
       }
       return;
     }
@@ -2064,6 +2112,10 @@ export class ThreadModel {
     if (this.compactionTimer >= 0) {
       clearTimeout(this.compactionTimer);
       this.compactionTimer = -1;
+    }
+    if (this.cacheSaveTimer >= 0) {
+      clearTimeout(this.cacheSaveTimer);
+      this.cacheSaveTimer = -1;
     }
     this.ackWatches.forEach((timer: number) => {
       clearTimeout(timer);

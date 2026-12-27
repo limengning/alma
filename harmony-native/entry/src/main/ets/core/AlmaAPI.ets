@@ -87,6 +87,7 @@ export class AppSettings {
   notifyLeadChildNeedsYou: boolean = true;
   favoriteModels: string[] = [];
   autoCollapseReasoning: boolean = false;
+  toolCardDefaultExpand: string = 'auto';
   spaces: SidebarSpace[] = [];
   companion: boolean = true;
   almaEnabled: boolean = true;
@@ -147,6 +148,8 @@ export class AppSettings {
       }
     }
     this.autoCollapseReasoning = chat !== null && chat.bool('autoCollapseReasoning') === true;
+    const expand = ui === null ? null : ui.str('toolCardDefaultExpand');
+    this.toolCardDefaultExpand = expand === 'always' || expand === 'never' ? expand : 'auto';
     this.spaces = SidebarSpace.decode(ui === null ? null : ui.get('sidebarSpaces'));
     this.companion = chat === null || chat.bool('companionEnabled') !== false;
     this.herdrEnabled = general === null || general.bool('herdrEnabled') !== false;
@@ -170,6 +173,35 @@ export class AppSettings {
 
   backgroundModel(group: string): string | null {
     return group === 'tool' ? this.toolModel : this.translationModel;
+  }
+
+  clone(): AppSettings {
+    const c = new AppSettings(null);
+    c.defaultModel = this.defaultModel;
+    c.theme = this.theme;
+    c.language = this.language;
+    c.darkTheme = this.darkTheme;
+    c.lightTheme = this.lightTheme;
+    c.projectOrder = this.projectOrder.slice();
+    this.projectThreadOrder.forEach((ids: string[], key: string) => {
+      c.projectThreadOrder.set(key, ids.slice());
+    });
+    c.projectThreadSort = this.projectThreadSort;
+    c.showLeadChildrenInUnread = this.showLeadChildrenInUnread;
+    c.foldLeadThreads = this.foldLeadThreads;
+    c.muteLeadChildNotifications = this.muteLeadChildNotifications;
+    c.notifyLeadChildNeedsYou = this.notifyLeadChildNeedsYou;
+    c.favoriteModels = this.favoriteModels.slice();
+    c.autoCollapseReasoning = this.autoCollapseReasoning;
+    c.toolCardDefaultExpand = this.toolCardDefaultExpand;
+    c.spaces = this.spaces.slice();
+    c.companion = this.companion;
+    c.almaEnabled = this.almaEnabled;
+    c.herdrEnabled = this.herdrEnabled;
+    c.hiddenFeatures = this.hiddenFeatures.slice();
+    c.toolModel = this.toolModel;
+    c.translationModel = this.translationModel;
+    return c;
   }
 }
 
@@ -258,6 +290,16 @@ export class UploadedVoice {
   constructor(url: string, mediaType: string) {
     this.url = url;
     this.mediaType = mediaType;
+  }
+}
+
+export class SpeechTranscript {
+  text: string = '';
+  language: string = '';
+
+  constructor(text: string, language: string) {
+    this.text = text;
+    this.language = language;
   }
 }
 
@@ -502,6 +544,34 @@ export class AlmaAPI {
     return new UploadedVoice(url, type);
   }
 
+  async transcribeSpeech(data: Uint8Array, mediaType: string = 'audio/mp4', language: string | null = null): Promise<SpeechTranscript> {
+    let path = '/api/speech/transcribe';
+    if (language !== null && language.length > 0) {
+      path += '?language=' + encodeQueryComponent(language);
+    }
+    const h = new Map<string, string>();
+    h.set('content-type', mediaType);
+    h.set('x-alma-audio-type', mediaType);
+    const r = this.check(await this.backend.request('POST', path, h, data));
+    const j = r.json();
+    const text = j !== null ? (j.str('text') ?? '') : '';
+    const lang = j !== null ? (j.str('language') ?? '') : '';
+    return new SpeechTranscript(text, lang);
+  }
+
+  async ttsGenerate(text: string): Promise<Uint8Array> {
+    const body = new Map<string, J>();
+    body.set('text', J.vStr(text));
+    const r = await this.backend.post('/api/tts/generate', J.vObj(body));
+    const type = r.header('content-type');
+    if (!r.isOK() || r.body.length === 0 || (type !== null && !type.startsWith('audio/'))) {
+      const j = r.json();
+      const msg = j !== null && j.str('error') !== null ? (j.str('error') as string) : 'No voice from the Mac (HTTP ' + String(r.status) + ')';
+      throw new APIError(r.status, msg);
+    }
+    return r.body;
+  }
+
   async voiceNoteData(url: string): Promise<Uint8Array> {
     const path = AlmaAPI.voiceBackendPath(url);
     if (path !== null) {
@@ -589,6 +659,25 @@ export class AlmaAPI {
     return value;
   }
 
+  async setFolding(tools: string | null, foldsThinking: boolean | null): Promise<AppSettings> {
+    const body = new Map<string, J>();
+    if (tools !== null) {
+      const ui = new Map<string, J>();
+      ui.set('toolCardDefaultExpand', J.vStr(tools));
+      body.set('ui', J.vObj(ui));
+    }
+    if (foldsThinking !== null) {
+      const chat = new Map<string, J>();
+      chat.set('autoCollapseReasoning', J.vBool(foldsThinking));
+      body.set('chat', J.vObj(chat));
+    }
+    const r = this.check(await this.backend.put('/api/settings', J.vObj(body)));
+    const value = new AppSettings(r.json());
+    this.settingsEtag = null;
+    this.settingsValue = value;
+    return value;
+  }
+
   async models(): Promise<ModelInfo[]> {
     const h = new Map<string, string>();
     if (this.modelsEtag !== null) {
@@ -620,6 +709,13 @@ export class AlmaAPI {
 
   get listing(): ThreadListing | null {
     return this.threadList;
+  }
+
+  seedListing(listing: ThreadListing | null): void {
+    if (listing === null || listing.etag === null) {
+      return;
+    }
+    this.threadList = listing;
   }
 
   async threads(): Promise<ChatThread[]> {
@@ -812,6 +908,16 @@ export class AlmaAPI {
 
   async updateThread(id: string, fields: J): Promise<void> {
     this.check(await this.backend.put('/api/threads/' + encodeQueryComponent(id), fields));
+  }
+
+  async markRead(id: string, at: number | null = null): Promise<number | null> {
+    const body = new Map<string, J>();
+    if (at !== null) {
+      body.set('at', J.vNum(Math.floor(at)));
+    }
+    const r = this.check(await this.backend.post('/api/threads/' + encodeQueryComponent(id) + '/read', J.vObj(body)));
+    const json = r.json();
+    return json === null ? null : json.num('readAt');
   }
 
   async deleteMessage(id: string): Promise<void> {

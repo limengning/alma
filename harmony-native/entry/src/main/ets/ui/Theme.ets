@@ -31,6 +31,7 @@ export class Palette {
   statusDone: string = '#5b8a74';
   statusFailed: string = '#a9605a';
   statusMerged: string = '#786ba3';
+  unread: string = '#3b82f6';
   overlay: string = '#55000000';
   shadow: string = '#00000000';
 
@@ -68,6 +69,7 @@ export class Palette {
       this.statusDone = '#7ba791';
       this.statusFailed = '#c98a84';
       this.statusMerged = '#9e94c2';
+      this.unread = '#5aa7ff';
       this.overlay = '#88000000';
       this.shadow = '#22000000';
     }

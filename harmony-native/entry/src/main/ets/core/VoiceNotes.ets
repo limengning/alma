@@ -76,6 +76,26 @@ export class VoiceNoteFiles {
     }
   }
 
+  static temporaryVoiceOutPath(): string {
+    const dir = VoiceNoteFiles.cacheDirectory();
+    if (!VoiceNoteFiles.ensureDir(dir)) {
+      return '';
+    }
+    return dir + '/voice-out-' + randomUuid() + '.wav';
+  }
+
+  static remove(path: string): void {
+    if (path.length === 0) {
+      return;
+    }
+    try {
+      if (fileIo.accessSync(path)) {
+        fileIo.unlinkSync(path);
+      }
+    } catch (e) {
+    }
+  }
+
   static exists(path: string): boolean {
     if (path.length === 0) {
       return false;

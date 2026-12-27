@@ -86,6 +86,44 @@ export struct SettingsView {
     return 'System';
   }
 
+  private foldingTools(): string {
+    return this.tick >= 0 ? this.app.settings.toolCardDefaultExpand : 'auto';
+  }
+
+  private foldingModes(): string[] {
+    return ['auto', 'always', 'never'];
+  }
+
+  private foldingLabel(mode: string): string {
+    if (mode === 'always') {
+      return 'Expanded';
+    }
+    if (mode === 'never') {
+      return 'Folded';
+    }
+    return 'Automatic';
+  }
+
+  private foldsThinking(): boolean {
+    return this.tick >= 0 && this.app.settings.autoCollapseReasoning;
+  }
+
+  private voiceAutoRead(): boolean {
+    return this.tick >= 0 && this.app.voiceAutoRead();
+  }
+
+  private voicePhoneFirst(): boolean {
+    return this.tick >= 0 && this.app.voicePhoneFirst();
+  }
+
+  private foldErrorText(): string {
+    if (this.tick < 0) {
+      return '';
+    }
+    const e = this.app.foldErrorText;
+    return e === null ? '' : e;
+  }
+
   private isActive(p: Pairing): boolean {
     return this.tick >= 0 && this.app.pairing !== null && this.app.pairing.id === p.id;
   }
@@ -368,6 +406,198 @@ export struct SettingsView {
             .width('100%')
             Text('System follows the phone’s light or dark appearance.')
               .fontSize(11)
+              .fontColor(this.p().mutedForeground)
+              .width('100%')
+              .margin({ top: 8 })
+          }
+          .width('100%')
+          .padding(14)
+          .backgroundColor(this.p().card)
+          .borderRadius(14)
+          .border({ width: 1, color: this.p().border })
+          .alignItems(HorizontalAlign.Start)
+
+          Column() {
+            Text('Chat')
+              .fontSize(12)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.p().mutedForeground)
+              .width('100%')
+              .margin({ bottom: 8 })
+            Text('Tool calls')
+              .fontSize(14)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.p().foreground)
+              .width('100%')
+            Text('How tool calls start in a chat. Tap any call to change it.')
+              .fontSize(11)
+              .lineHeight(16)
+              .fontColor(this.p().mutedForeground)
+              .width('100%')
+              .margin({ top: 3 })
+            Row({ space: 8 }) {
+              ForEach(this.foldingModes(), (mode: string) => {
+                Button(this.foldingLabel(mode))
+                  .layoutWeight(1)
+                  .height(36)
+                  .fontSize(12)
+                  .fontColor(this.foldingTools() === mode ? this.p().primaryForeground : this.p().foreground)
+                  .backgroundColor(this.foldingTools() === mode ? this.p().primary : this.p().secondary)
+                  .borderRadius(12)
+                  .onClick(() => {
+                    if (this.foldingTools() !== mode) {
+                      this.app.setFoldTools(mode);
+                    }
+                  })
+              }, (mode: string) => mode + '|' + this.foldingTools())
+            }
+            .width('100%')
+            .margin({ top: 10 })
+            Text('Fold thinking')
+              .fontSize(14)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.p().foreground)
+              .width('100%')
+              .margin({ top: 16 })
+            Text('Keep a thought folded while it is being written until you tap it.')
+              .fontSize(11)
+              .lineHeight(16)
+              .fontColor(this.p().mutedForeground)
+              .width('100%')
+              .margin({ top: 3 })
+            Row({ space: 8 }) {
+              Button('Off')
+                .layoutWeight(1)
+                .height(36)
+                .fontSize(12)
+                .fontColor(!this.foldsThinking() ? this.p().primaryForeground : this.p().foreground)
+                .backgroundColor(!this.foldsThinking() ? this.p().primary : this.p().secondary)
+                .borderRadius(12)
+                .onClick(() => {
+                  if (this.foldsThinking()) {
+                    this.app.setFoldThinking(false);
+                  }
+                })
+              Button('On')
+                .layoutWeight(1)
+                .height(36)
+                .fontSize(12)
+                .fontColor(this.foldsThinking() ? this.p().primaryForeground : this.p().foreground)
+                .backgroundColor(this.foldsThinking() ? this.p().primary : this.p().secondary)
+                .borderRadius(12)
+                .onClick(() => {
+                  if (!this.foldsThinking()) {
+                    this.app.setFoldThinking(true);
+                  }
+                })
+            }
+            .width('100%')
+            .margin({ top: 10 })
+            if (this.foldErrorText().length > 0) {
+              Row() {
+                Text('Couldn’t save: ' + this.foldErrorText())
+                  .fontSize(11)
+                  .lineHeight(16)
+                  .fontColor(this.p().destructive)
+                  .layoutWeight(1)
+                Button('OK')
+                  .fontSize(12)
+                  .fontColor(this.p().mutedForeground)
+                  .backgroundColor(Color.Transparent)
+                  .height(28)
+                  .onClick(() => {
+                    this.app.dismissFoldError();
+                  })
+              }
+              .width('100%')
+              .alignItems(VerticalAlign.Top)
+              .margin({ top: 10 })
+            }
+          }
+          .width('100%')
+          .padding(14)
+          .backgroundColor(this.p().card)
+          .borderRadius(14)
+          .border({ width: 1, color: this.p().border })
+          .alignItems(HorizontalAlign.Start)
+
+          Column() {
+            Text('Voice')
+              .fontSize(12)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.p().mutedForeground)
+              .width('100%')
+              .margin({ bottom: 8 })
+            Text("Read Alma's replies aloud")
+              .fontSize(14)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.p().foreground)
+              .width('100%')
+            Row({ space: 8 }) {
+              Button('Off')
+                .layoutWeight(1)
+                .height(36)
+                .fontSize(12)
+                .fontColor(!this.voiceAutoRead() ? this.p().primaryForeground : this.p().foreground)
+                .backgroundColor(!this.voiceAutoRead() ? this.p().primary : this.p().secondary)
+                .borderRadius(12)
+                .onClick(() => {
+                  if (this.voiceAutoRead()) {
+                    this.app.setVoiceAutoRead(false);
+                  }
+                })
+              Button('On')
+                .layoutWeight(1)
+                .height(36)
+                .fontSize(12)
+                .fontColor(this.voiceAutoRead() ? this.p().primaryForeground : this.p().foreground)
+                .backgroundColor(this.voiceAutoRead() ? this.p().primary : this.p().secondary)
+                .borderRadius(12)
+                .onClick(() => {
+                  if (!this.voiceAutoRead()) {
+                    this.app.setVoiceAutoRead(true);
+                  }
+                })
+            }
+            .width('100%')
+            .margin({ top: 10 })
+            Text("Read with the phone's voice")
+              .fontSize(14)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.p().foreground)
+              .width('100%')
+              .margin({ top: 16 })
+            Row({ space: 8 }) {
+              Button('Off')
+                .layoutWeight(1)
+                .height(36)
+                .fontSize(12)
+                .fontColor(!this.voicePhoneFirst() ? this.p().primaryForeground : this.p().foreground)
+                .backgroundColor(!this.voicePhoneFirst() ? this.p().primary : this.p().secondary)
+                .borderRadius(12)
+                .onClick(() => {
+                  if (this.voicePhoneFirst()) {
+                    this.app.setVoicePhoneFirst(false);
+                  }
+                })
+              Button('On')
+                .layoutWeight(1)
+                .height(36)
+                .fontSize(12)
+                .fontColor(this.voicePhoneFirst() ? this.p().primaryForeground : this.p().foreground)
+                .backgroundColor(this.voicePhoneFirst() ? this.p().primary : this.p().secondary)
+                .borderRadius(12)
+                .onClick(() => {
+                  if (!this.voicePhoneFirst()) {
+                    this.app.setVoicePhoneFirst(true);
+                  }
+                })
+            }
+            .width('100%')
+            .margin({ top: 10 })
+            Text('On, her reply to each message you send, is read out. Her speaker reads any reply.')
+              .fontSize(11)
+              .lineHeight(16)
               .fontColor(this.p().mutedForeground)
               .width('100%')
               .margin({ top: 8 })

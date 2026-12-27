@@ -1,8 +1,10 @@
 import { pasteboard } from '@kit.BasicServicesKit';
+import { ActivityFolding } from '../core/ActivityFolding';
 import { AppModel } from '../core/AppModel';
 import { J } from '../core/Json';
 import { ChatMessage, MessageReaction, MessageRole, Part, PartKind, VoiceNote } from '../core/Models';
 import { ThreadModel } from '../core/ThreadModel';
+import { SpeechText, VoiceOut } from '../core/VoiceOut';
 import { FileCard, isImageAttachment } from './FileCard';
 import { MarkdownText } from './MarkdownText';
 import { RemoteImage } from './RemoteImage';
@@ -44,9 +46,39 @@ function jsonPreview(value: J): string {
 export struct MessageRow {
   @ObjectLink state: MessageRowState;
   model: ThreadModel | null = null;
-  @State showReasoning: boolean = false;
-  @State toolsOpen: boolean = false;
+  @Prop foldingTools: string = 'auto';
+  @Prop foldsThinking: boolean = false;
+  @State choices: Map<string, boolean> = new Map<string, boolean>();
   @State showReactions: boolean = false;
+  @State voiceTick: number = 0;
+
+  private voiceListenerId: string = '';
+  private voiceListener: () => void = () => {};
+
+  aboutToAppear(): void {
+    this.voiceListenerId = 'message-row-' + this.state.key + '-' + String(Math.floor(Math.random() * 1000000000));
+    this.voiceListener = () => {
+      this.voiceTick = this.voiceTick + 1;
+    };
+    VoiceOut.shared().addListener(this.voiceListenerId, this.voiceListener);
+  }
+
+  aboutToDisappear(): void {
+    VoiceOut.shared().removeListener(this.voiceListenerId);
+  }
+
+  private speakerPhase(): string {
+    return this.voiceTick >= 0 ? VoiceOut.shared().phaseOf(this.msg().id) : 'idle';
+  }
+
+  private canSpeak(): boolean {
+    return !this.state.streaming && !this.isUser() && !this.msg().isOptimistic() &&
+      !this.isCompactionSummary() && !this.isCompactionIndicator() && SpeechText.hasContent(this.msg().plainText());
+  }
+
+  private toggleSpeak(): void {
+    VoiceOut.shared().toggle(this.msg().id, this.msg().plainText(), AppModel.shared().apiNow());
+  }
 
   private p(): Palette {
     return Theme.palette(this.state.dark);
@@ -155,6 +187,24 @@ export struct MessageRow {
 
   private partKey(p: Part, index: number): string {
     return String(index) + ':' + p.kind + ':' + p.id();
+  }
+
+  private partOpen(prefix: string, p: Part, index: number, thinkingOnly: boolean): boolean {
+    const chosen = this.choices.get(prefix + this.partKey(p, index));
+    if (chosen !== undefined) {
+      return chosen;
+    }
+    return ActivityFolding.opens(thinkingOnly, this.state.streaming, this.foldingTools, this.foldsThinking);
+  }
+
+  private togglePart(prefix: string, p: Part, index: number, thinkingOnly: boolean): void {
+    const key = prefix + this.partKey(p, index);
+    const next = new Map<string, boolean>();
+    this.choices.forEach((value: boolean, k: string) => {
+      next.set(k, value);
+    });
+    next.set(key, !this.partOpen(prefix, p, index, thinkingOnly));
+    this.choices = next;
   }
 
   private isImagePart(p: Part): boolean {
@@ -410,16 +460,16 @@ export struct MessageRow {
                         .fontSize(11)
                         .fontColor(this.p().statusWaiting)
                     }
-                    Text(this.showReasoning ? '▾' : '▸')
+                    Text(this.partOpen('r:', p, index, true) ? '▾' : '▸')
                       .fontSize(11)
                       .fontColor(this.p().mutedForeground)
                       .margin({ left: 6 })
                   }
                   .width('100%')
                   .onClick(() => {
-                    this.showReasoning = !this.showReasoning;
+                    this.togglePart('r:', p, index, true);
                   })
-                  if (this.showReasoning || !p.isDone()) {
+                  if (this.partOpen('r:', p, index, true)) {
                     if (p.text.length > 0) {
                       MarkdownText({
                         markdown: p.text,
@@ -462,14 +512,14 @@ export struct MessageRow {
                         .fontSize(11)
                         .fontColor(this.p().statusDone)
                     }
-                    Text(this.toolsOpen ? '▾' : '▸')
+                    Text(this.partOpen('t:', p, index, false) ? '▾' : '▸')
                       .fontSize(11)
                       .fontColor(this.p().mutedForeground)
                       .margin({ left: 6 })
                   }
                   .width('100%')
                   .onClick(() => {
-                    this.toolsOpen = !this.toolsOpen;
+                    this.togglePart('t:', p, index, false);
                   })
                   if (p.isCompletion() && p.completionResult() !== null) {
                     MarkdownText({
@@ -479,16 +529,16 @@ export struct MessageRow {
                       fontSize: 15
                     })
                   } else if (this.toolSummary(p).length > 0) {
-                    Text(this.toolsOpen ? this.toolSummary(p) : clip(this.toolSummary(p), 160))
+                    Text(this.partOpen('t:', p, index, false) ? this.toolSummary(p) : clip(this.toolSummary(p), 160))
                       .fontSize(12)
                       .lineHeight(17)
                       .fontColor(p.errorText !== null && p.errorText.length > 0 ? this.p().statusFailed : this.p().foreground2)
-                      .maxLines(this.toolsOpen ? 40 : 2)
+                      .maxLines(this.partOpen('t:', p, index, false) ? 40 : 2)
                       .textOverflow({ overflow: TextOverflow.Ellipsis })
                       .width('100%')
                       .copyOption(CopyOptions.LocalDevice)
                   }
-                  if (this.toolsOpen) {
+                  if (this.partOpen('t:', p, index, false)) {
                     if (!p.input.isNull()) {
                       Text('Input: ' + clip(p.input.text(), 1200))
                         .fontSize(11)
@@ -621,6 +671,33 @@ export struct MessageRow {
             .onClick(() => {
               this.copyText();
             })
+          if (this.canSpeak()) {
+            if (this.speakerPhase() === 'loading') {
+              Row() {
+                LoadingProgress()
+                  .width(14)
+                  .height(14)
+                  .color(this.p().unread)
+              }
+              .width(32)
+              .height(26)
+              .justifyContent(FlexAlign.Center)
+              .accessibilityText('Stop Reading')
+              .onClick(() => {
+                this.toggleSpeak();
+              })
+            } else {
+              Button(this.speakerPhase() === 'speaking' ? 'Stop' : 'Read')
+                .fontSize(11)
+                .fontColor(this.speakerPhase() === 'idle' ? this.p().mutedForeground : this.p().unread)
+                .backgroundColor(Color.Transparent)
+                .height(26)
+                .accessibilityText(this.speakerPhase() === 'idle' ? 'Read Aloud' : 'Stop Reading')
+                .onClick(() => {
+                  this.toggleSpeak();
+                })
+            }
+          }
           if (!this.msg().isOptimistic()) {
             Button('Reply')
               .fontSize(11)

@@ -1,8 +1,10 @@
 import { common } from '@kit.AbilityKit';
 import { AppModel } from '../core/AppModel';
+import { dayTitle, listTime, startOfLocalDay } from '../core/ChatDays';
+import { ComposerDrafts } from '../core/ComposerDrafts';
 import { ChatThread } from '../core/Models';
 import { scanPairingQr } from './PairingView';
-import { formatRelativeTime, Palette, Theme } from './Theme';
+import { Palette, Theme } from './Theme';
 
 @Component
 export struct ThreadsView {
@@ -16,6 +18,7 @@ export struct ThreadsView {
   @State addLink: string = '';
   @State addError: string = '';
   @State scanning: boolean = false;
+  @State showArchived: boolean = false;
 
   aboutToAppear(): void {
     this.listener = () => {
@@ -45,18 +48,114 @@ export struct ThreadsView {
       return [];
     }
     const q = this.query.trim().toLowerCase();
-    if (q.length === 0) {
-      return this.app.threads;
-    }
     const out: ChatThread[] = [];
     for (const t of this.app.threads) {
-      const title = t.displayTitle().toLowerCase();
-      const model = (t.model ?? '').toLowerCase();
-      if (title.includes(q) || model.includes(q)) {
-        out.push(t);
+      if (this.app.isPendingDelete(t.id) || t.isArchived() !== this.showArchived) {
+        continue;
       }
+      if (q.length > 0) {
+        const title = t.displayTitle().toLowerCase();
+        const model = (t.model ?? '').toLowerCase();
+        if (!title.includes(q) && !model.includes(q)) {
+          continue;
+        }
+      }
+      out.push(t);
     }
     return out;
+  }
+
+  private archivedCount(): number {
+    if (this.tick < 0) {
+      return 0;
+    }
+    let n = 0;
+    for (const t of this.app.threads) {
+      if (t.isArchived() && !this.app.isPendingDelete(t.id)) {
+        n++;
+      }
+    }
+    return n;
+  }
+
+  private listRows(): ThreadListRow[] {
+    const out: ThreadListRow[] = [];
+    const threads = this.visibleThreads();
+    const now = this.now();
+    let lastDay = -1;
+    for (const t of threads) {
+      if (!this.showArchived) {
+        const day = startOfLocalDay(t.updatedAt);
+        if (day !== lastDay) {
+          const head = new ThreadListRow();
+          head.isHeader = true;
+          head.header = dayTitle(t.updatedAt, now);
+          head.key = 'd:' + String(day) + '|' + head.header;
+          out.push(head);
+          lastDay = day;
+        }
+      }
+      const row = new ThreadListRow();
+      row.thread = t;
+      row.key = (this.showArchived ? 'a:' : 'c:') + this.threadKey(t);
+      out.push(row);
+    }
+    return out;
+  }
+
+  private openArchived(): void {
+    this.showArchived = true;
+    this.query = '';
+    this.closeMenu();
+  }
+
+  private leaveArchived(): void {
+    this.showArchived = false;
+    this.query = '';
+    this.closeMenu();
+  }
+
+  private undoText(): string {
+    if (this.tick < 0) {
+      return '';
+    }
+    const note = this.app.undoDeleteText();
+    return note === null ? '' : note;
+  }
+
+  private menuUnread(): boolean {
+    const t = this.menuThread();
+    return t !== null && this.tick >= 0 && this.app.isUnread(t);
+  }
+
+  private menuArchived(): boolean {
+    const t = this.menuThread();
+    return t !== null && t.isArchived();
+  }
+
+  private menuCanArchive(): boolean {
+    const t = this.menuThread();
+    return t !== null && this.tick >= 0 && this.app.canArchive(t);
+  }
+
+  private rowWorking(t: ChatThread): boolean {
+    return this.tick >= 0 && this.app.isThreadWorking(t);
+  }
+
+  private rowUnread(t: ChatThread): boolean {
+    return this.tick >= 0 && this.app.isUnread(t);
+  }
+
+  private rowTime(t: ChatThread): string {
+    return listTime(t.updatedAt, this.now());
+  }
+
+  private emptyText(): string {
+    const searching = this.query.trim().length > 0;
+    if (this.showArchived) {
+      return searching ? 'No archived chats match your search.' : 'No archived chats';
+    }
+    return searching ? 'No chats match your search.' : 'No chats yet';
   }
 
   private isOffline(): boolean {
@@ -130,7 +229,7 @@ export struct ThreadsView {
 
   private menuIsFavorite(): boolean {
     const t = this.menuThread();
-    return t !== null && t.isFavorited;
+    return t !== null && this.tick >= 0 && this.app.isFavorited(t);
   }
 
   private pairingRows(): PairingRow[] {
@@ -179,6 +278,35 @@ export struct ThreadsView {
     });
   }
 
+  private markReadFromMenu(): void {
+    const id = this.menuId;
+    if (id === null) {
+      return;
+    }
+    this.menuId = null;
+    this.app.markReadHere(id);
+  }
+
+  private archiveFromMenu(): void {
+    const id = this.menuId;
+    if (id === null) {
+      return;
+    }
+    this.menuId = null;
+    this.app.archiveThread(id).catch((e: Error) => {
+    });
+  }
+
+  private unarchiveFromMenu(): void {
+    const id = this.menuId;
+    if (id === null) {
+      return;
+    }
+    this.menuId = null;
+    this.app.unarchiveThread(id).catch((e: Error) => {
+    });
+  }
+
   private confirmDelete(t: ChatThread): void {
     this.menuId = null;
     AlertDialog.show({
@@ -193,11 +321,16 @@ export struct ThreadsView {
         value: 'Delete',
         fontColor: this.p().destructive,
         action: () => {
-          this.app.deleteThread(t.id).catch((e: Error) => {
-          });
+          const ids: string[] = [];
+          ids.push(t.id);
+          this.app.scheduleDelete(ids);
         }
       }
     });
+  }
+
+  private hasDraft(t: ChatThread): boolean {
+    return ComposerDrafts.hasDraft(t.id, this.app.pairingIdNow());
   }
 
   private threadSubtitle(t: ChatThread): string {
@@ -205,9 +338,6 @@ export struct ThreadsView {
       return '';
     }
     const parts: string[] = [];
-    if (this.app.isThreadWorking(t)) {
-      parts.push('Working…');
-    }
     if (t.model !== null && t.model.length > 0) {
       parts.push(t.model.includes(':') ? t.model.substring(t.model.indexOf(':') + 1) : t.model);
     }
@@ -219,12 +349,19 @@ export struct ThreadsView {
         }
       }
     }
+    if (!this.rowWorking(t) && this.hasDraft(t)) {
+      parts.push('Draft');
+    }
     return parts.join(' · ');
   }
 
   private threadKey(t: ChatThread): string {
     return t.id + '|' + t.title + '|' + String(t.updatedAt) + '|' + (t.isGenerating ? '1' : '0') + '|' +
-      (t.isFavorited ? '1' : '0') + '|' + (t.model ?? '') + '|' + (t.workspaceId ?? '');
+      (this.rowWorking(t) ? 'w' : '') + '|' + (this.rowUnread(t) ? 'u' : '') + '|' +
+      (this.app.isFavorited(t) ? '1' : '0') + '|' + (this.app.isFavoritePending(t) ? 'p' : '') + '|' +
+      (t.isArchived() ? 'a' : '') + '|' + t.gtdStatus + '|' + (t.archivedFrom ?? '') + '|' +
+      String(t.readAt === null ? -1 : t.readAt) + '|' +
+      (t.model ?? '') + '|' + (t.workspaceId ?? '') + '|' + (this.hasDraft(t) ? 'draft' : '');
   }
 
   private connectAdd(): void {
@@ -284,53 +421,72 @@ export struct ThreadsView {
     Stack({ alignContent: Alignment.Bottom }) {
       Column() {
         Row() {
-          Column() {
-            Text('Chats')
-              .fontSize(28)
+          if (this.showArchived) {
+            Button('‹')
+              .fontSize(24)
+              .fontColor(this.p().foreground)
+              .backgroundColor(Color.Transparent)
+              .width(36)
+              .height(38)
+              .padding(0)
+              .onClick(() => {
+                this.leaveArchived();
+              })
+            Text('Archived')
+              .fontSize(24)
               .fontWeight(FontWeight.Bold)
               .fontColor(this.p().foreground)
-            Row() {
-              Column()
-                .width(7)
-                .height(7)
-                .borderRadius(4)
-                .backgroundColor(this.statusColor())
-                .margin({ right: 6 })
-              Text(this.deviceName())
-                .fontSize(13)
-                .fontColor(this.p().mutedForeground)
-                .maxLines(1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .margin({ left: 4 })
+              .layoutWeight(1)
+          } else {
+            Column() {
+              Text('Chats')
+                .fontSize(28)
+                .fontWeight(FontWeight.Bold)
+                .fontColor(this.p().foreground)
+              Row() {
+                Column()
+                  .width(7)
+                  .height(7)
+                  .borderRadius(4)
+                  .backgroundColor(this.statusColor())
+                  .margin({ right: 6 })
+                Text(this.deviceName())
+                  .fontSize(13)
+                  .fontColor(this.p().mutedForeground)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+              }
+              .margin({ top: 4 })
+              .onClick(() => {
+                this.macSheet = true;
+                this.addError = '';
+              })
             }
-            .margin({ top: 4 })
-            .onClick(() => {
-              this.macSheet = true;
-              this.addError = '';
-            })
-          }
-          .alignItems(HorizontalAlign.Start)
-          .layoutWeight(1)
+            .alignItems(HorizontalAlign.Start)
+            .layoutWeight(1)
 
-          Button('Devices')
-            .fontSize(13)
-            .fontColor(this.p().foreground)
-            .backgroundColor(this.p().secondary)
-            .borderRadius(14)
-            .height(34)
-            .margin({ right: 8 })
-            .onClick(() => {
-              this.macSheet = true;
-              this.addError = '';
-            })
-          Button('Settings')
-            .fontSize(13)
-            .fontColor(this.p().foreground)
-            .backgroundColor(this.p().secondary)
-            .borderRadius(14)
-            .height(34)
-            .onClick(() => {
-              this.app.openSettings();
-            })
+            Button('Devices')
+              .fontSize(13)
+              .fontColor(this.p().foreground)
+              .backgroundColor(this.p().secondary)
+              .borderRadius(14)
+              .height(34)
+              .margin({ right: 8 })
+              .onClick(() => {
+                this.macSheet = true;
+                this.addError = '';
+              })
+            Button('Settings')
+              .fontSize(13)
+              .fontColor(this.p().foreground)
+              .backgroundColor(this.p().secondary)
+              .borderRadius(14)
+              .height(34)
+              .onClick(() => {
+                this.app.openSettings();
+              })
+          }
         }
         .width('100%')
         .alignItems(VerticalAlign.Center)
@@ -443,11 +599,11 @@ export struct ThreadsView {
           .justifyContent(FlexAlign.Center)
         } else if (this.visibleThreads().length === 0) {
           Column() {
-            Text(this.query.trim().length > 0 ? 'No chats match your search.' : 'No chats yet')
+            Text(this.emptyText())
               .fontSize(15)
               .fontColor(this.p().mutedForeground)
               .margin({ bottom: 12 })
-            if (this.query.trim().length === 0) {
+            if (!this.showArchived && this.query.trim().length === 0) {
               Button('Start a new chat')
                 .fontSize(14)
                 .fontColor(this.p().primaryForeground)
@@ -463,72 +619,120 @@ export struct ThreadsView {
           .layoutWeight(1)
           .justifyContent(FlexAlign.Center)
         } else {
-          List({ space: 2 }) {
-            ForEach(this.visibleThreads(), (t: ChatThread) => {
+          List({ space: 0 }) {
+            ForEach(this.listRows(), (row: ThreadListRow) => {
               ListItem() {
-                Row() {
+                if (row.isHeader) {
+                  Row() {
+                    Text(row.header)
+                      .fontSize(12)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.p().mutedForeground)
+                      .width('100%')
+                  }
+                  .width('100%')
+                  .padding({ left: 16, right: 16, top: 12, bottom: 4 })
+                } else {
                   Column() {
                     Row() {
-                      if (t.isFavorited) {
-                        Text('★')
-                          .fontSize(12)
-                          .fontColor(this.p().statusWaiting)
-                          .margin({ right: 4 })
+                      Column() {
+                        Row() {
+                          if (this.app.isFavorited(row.thread)) {
+                            Text(this.app.isFavoritePending(row.thread) ? '☆' : '★')
+                              .fontSize(12)
+                              .fontColor(this.p().statusWaiting)
+                              .margin({ right: 4 })
+                          }
+                          Text(row.thread.displayTitle())
+                            .fontSize(16)
+                            .fontWeight(this.rowWorking(row.thread) || this.rowUnread(row.thread) ? FontWeight.Bold : FontWeight.Medium)
+                            .fontColor(this.p().foreground)
+                            .maxLines(1)
+                            .textOverflow({ overflow: TextOverflow.Ellipsis })
+                            .layoutWeight(1)
+                        }
+                        .width('100%')
+                        if (this.threadSubtitle(row.thread).length > 0) {
+                          Text(this.threadSubtitle(row.thread))
+                            .fontSize(12)
+                            .fontColor(this.p().mutedForeground)
+                            .maxLines(1)
+                            .textOverflow({ overflow: TextOverflow.Ellipsis })
+                            .margin({ top: 3 })
+                            .width('100%')
+                        }
                       }
-                      Text(t.displayTitle())
+                      .alignItems(HorizontalAlign.Start)
+                      .layoutWeight(1)
+                      .padding({ top: 10, bottom: 10, left: 16 })
+                      .onClick(() => {
+                        this.app.openThread(row.thread.id);
+                      })
+
+                      if (this.rowWorking(row.thread)) {
+                        Text('Working…')
+                          .fontSize(11)
+                          .fontColor(this.p().statusDone)
+                          .margin({ left: 8 })
+                      } else if (this.rowUnread(row.thread)) {
+                        Column()
+                          .width(8)
+                          .height(8)
+                          .borderRadius(4)
+                          .backgroundColor(this.p().unread)
+                          .margin({ left: 8 })
+                      } else {
+                        Text(this.rowTime(row.thread))
+                          .fontSize(11)
+                          .fontColor(this.p().mutedForeground)
+                          .margin({ left: 8 })
+                      }
+                      Button('⋯')
                         .fontSize(16)
-                        .fontWeight(FontWeight.Medium)
-                        .fontColor(this.p().foreground)
-                        .maxLines(1)
-                        .textOverflow({ overflow: TextOverflow.Ellipsis })
-                        .layoutWeight(1)
+                        .fontColor(this.p().mutedForeground)
+                        .backgroundColor(Color.Transparent)
+                        .width(38)
+                        .height(38)
+                        .margin({ left: 2, right: 6 })
+                        .onClick(() => {
+                          this.openMenu(row.thread);
+                        })
                     }
                     .width('100%')
-                    if (this.threadSubtitle(t).length > 0) {
-                      Text(this.threadSubtitle(t))
-                        .fontSize(12)
-                        .fontColor(this.app.isThreadWorking(t) ? this.p().statusDone : this.p().mutedForeground)
-                        .maxLines(1)
-                        .textOverflow({ overflow: TextOverflow.Ellipsis })
-                        .margin({ top: 3 })
-                        .width('100%')
-                    }
+                    .alignItems(VerticalAlign.Center)
+                    .backgroundColor(this.p().background)
+                    Divider()
+                      .color(this.p().line2)
+                      .margin({ left: 16, right: 16 })
                   }
-                  .alignItems(HorizontalAlign.Start)
-                  .layoutWeight(1)
-                  .padding({ top: 10, bottom: 10, left: 16 })
-                  .onClick(() => {
-                    this.app.openThread(t.id);
-                  })
-
-                  Text(formatRelativeTime(t.updatedAt, this.now()))
-                    .fontSize(11)
-                    .fontColor(this.p().mutedForeground)
-                    .margin({ left: 8 })
-                  Button('⋯')
-                    .fontSize(16)
-                    .fontColor(this.p().mutedForeground)
-                    .backgroundColor(Color.Transparent)
-                    .width(38)
-                    .height(38)
-                    .margin({ left: 2, right: 6 })
-                    .onClick(() => {
-                      this.openMenu(t);
-                    })
+                  .width('100%')
                 }
-                .width('100%')
-                .alignItems(VerticalAlign.Center)
-                .backgroundColor(this.p().background)
               }
-            }, (t: ChatThread) => this.threadKey(t))
+            }, (row: ThreadListRow) => row.key)
           }
           .width('100%')
           .layoutWeight(1)
-          .divider({ strokeWidth: 1, color: this.p().line2, startMargin: 16, endMargin: 16 })
           .scrollBar(BarState.Off)
         }
 
-        if (this.visibleThreads().length > 0) {
+        if (!this.showArchived && this.archivedCount() > 0) {
+          Row() {
+            Text('Archived (' + String(this.archivedCount()) + ')')
+              .fontSize(14)
+              .fontColor(this.p().foreground2)
+              .layoutWeight(1)
+            Text('›')
+              .fontSize(18)
+              .fontColor(this.p().mutedForeground)
+          }
+          .width('100%')
+          .padding({ left: 16, right: 16, top: 10, bottom: 10 })
+          .onClick(() => {
+            this.openArchived();
+          })
+        }
+
+        if (!this.showArchived && this.visibleThreads().length > 0) {
           Row() {
             Button('+ New chat')
               .fontSize(15)
@@ -550,6 +754,34 @@ export struct ThreadsView {
       .width('100%')
       .height('100%')
       .backgroundColor(this.p().background)
+
+      if (this.undoText().length > 0) {
+        Column() {
+          Row() {
+            Text(this.undoText())
+              .fontSize(13)
+              .fontColor(this.p().foreground)
+              .layoutWeight(1)
+            Button('Undo')
+              .fontSize(13)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.p().unread)
+              .backgroundColor(Color.Transparent)
+              .height(32)
+              .onClick(() => {
+                this.app.undoDelete();
+              })
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Center)
+          .padding({ left: 14, right: 8, top: 8, bottom: 8 })
+          .backgroundColor(this.p().popover)
+          .borderRadius(12)
+          .border({ width: 1, color: this.p().border })
+        }
+        .width('100%')
+        .padding({ left: 16, right: 16, bottom: this.showArchived ? 16 : 76 })
+      }
 
       if (this.menuId !== null) {
         Column()
@@ -591,6 +823,46 @@ export struct ThreadsView {
             .onClick(() => {
               this.saveRename();
             })
+          if (this.menuUnread()) {
+            Button('Mark as Read')
+              .width('100%')
+              .height(42)
+              .fontSize(14)
+              .fontColor(this.p().foreground)
+              .backgroundColor(this.p().secondary)
+              .borderRadius(12)
+              .margin({ top: 8 })
+              .onClick(() => {
+                this.markReadFromMenu();
+              })
+          }
+          if (this.menuArchived()) {
+            Button('Unarchive')
+              .width('100%')
+              .height(42)
+              .fontSize(14)
+              .fontColor(this.p().foreground)
+              .backgroundColor(this.p().secondary)
+              .borderRadius(12)
+              .margin({ top: 8 })
+              .enabled(!this.isOffline())
+              .onClick(() => {
+                this.unarchiveFromMenu();
+              })
+          } else {
+            Button('Archive')
+              .width('100%')
+              .height(42)
+              .fontSize(14)
+              .fontColor(this.p().foreground)
+              .backgroundColor(this.p().secondary)
+              .borderRadius(12)
+              .margin({ top: 8 })
+              .enabled(!this.isOffline() && this.menuCanArchive())
+              .onClick(() => {
+                this.archiveFromMenu();
+              })
+          }
           Button(this.menuIsFavorite() ? 'Remove from favorites' : 'Add to favorites')
             .width('100%')
             .height(42)
@@ -773,6 +1045,13 @@ export struct ThreadsView {
     .height('100%')
     .backgroundColor(this.p().background)
   }
+}
+
+export class ThreadListRow {
+  key: string = '';
+  header: string = '';
+  isHeader: boolean = false;
+  thread: ChatThread = new ChatThread();
 }
 
 export class PairingRow {

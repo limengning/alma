@@ -6,11 +6,15 @@ import { BackendIdentity, DeviceIdentity, MacIdentity, Pairing, PairingLink, Pai
 import { Store } from './Store';
 import { MacScope, SendOutbox } from './Support';
 import { AlmaAPI, AppSettings, ContextUsage } from './AlmaAPI';
+import { ActivityFolding, FoldChange } from './ActivityFolding';
+import { ComposerDrafts } from './ComposerDrafts';
 import { ChatMessage, ChatThread, MessageRole, ModelInfo, ThreadLabel, Workspace, collapseWhitespace } from './Models';
 import { LocalNotify } from './LocalNotify';
+import { ThreadCache } from './ThreadCache';
 import { ThreadEvent, ThreadSocket } from './ThreadSocket';
 import { ThreadHost, ThreadModel } from './ThreadModel';
 import { VoiceNotePlayer } from './VoicePlayer';
+import { VoiceOut } from './VoiceOut';
 import { VoiceRecorder } from './VoiceRecorder';
 
 export class ConnectionStatus {
@@ -59,6 +63,7 @@ export class AppModel implements ThreadHost {
 
   settings: AppSettings = new AppSettings(null);
   settingsFresh: boolean = false;
+  foldErrorText: string | null = null;
   models: ModelInfo[] = [];
   threads: ChatThread[] = [];
   workspaces: Workspace[] = [];
@@ -94,6 +99,18 @@ export class AppModel implements ThreadHost {
   private listeners: Map<string, () => void> = new Map<string, () => void>();
   private pendingFavorites: Map<string, boolean> = new Map<string, boolean>();
   private heldActivity: Map<string, number> = new Map<string, number>();
+  private unseenReplies: Map<string, number> = new Map<string, number>();
+
+  private foldQueue: FoldChange[] = [];
+  private foldRunning: boolean = false;
+  private foldSaved: AppSettings | null = null;
+  private foldApi: AlmaAPI | null = null;
+
+  private static readonly undoDeleteKeepMs: number = 4000;
+  private pendingDeleteIds: Set<string> = new Set<string>();
+  private undoDeleteIds: string[] = [];
+  private undoDeleteNote: string | null = null;
+  private undoDeleteTimer: number = -1;
 
   private threadsFetchSeq: number = 0;
   private settingsFetchSeq: number = 0;
@@ -314,6 +331,8 @@ export class AppModel implements ThreadHost {
     if (!force && this.pairing !== null && this.pairing.id === id) {
       return;
     }
+    ComposerDrafts.flush();
+    this.settlePendingDelete();
     PairingStore.setActiveId(id);
     this.disconnect();
     this.resetMacState();
@@ -335,6 +354,9 @@ export class AppModel implements ThreadHost {
       return;
     }
     const isActive = this.pairing !== null && this.pairing.id === id;
+    if (isActive) {
+      this.settlePendingDelete();
+    }
     DeviceIdentity.forget(target.link);
     PairingStore.remove(id);
     this.clearMacPrefs(id);
@@ -373,8 +395,10 @@ export class AppModel implements ThreadHost {
   private resetMacState(): void {
     this.cancelBootstrapRetry();
     this.cancelOfflineTimer();
+    this.cancelUndoDelete();
     const models = this.openThreadModels();
     for (const m of models) {
+      m.flushCache();
       m.dispose();
     }
     this.threadModels.clear();
@@ -386,6 +410,12 @@ export class AppModel implements ThreadHost {
     this.models = [];
     this.settings = new AppSettings(null);
     this.settingsFresh = false;
+    this.foldErrorText = null;
+    this.foldQueue = [];
+    this.foldRunning = false;
+    this.foldSaved = null;
+    this.foldApi = null;
+    this.unseenReplies = new Map<string, number>();
     this.generatingIds = new Set<string>();
     this.generatingIdsCurrent = false;
     this.generatingSeenAt = new Map<string, number>();
@@ -406,6 +436,7 @@ export class AppModel implements ThreadHost {
       this.reasoningEffort = null;
       this.fastMode = null;
       this.ultrafast = false;
+      this.unseenReplies = new Map<string, number>();
       return;
     }
     const id = this.pairing.id;
@@ -415,6 +446,7 @@ export class AppModel implements ThreadHost {
     const fast = Store.kv.get(MacScope.key('composer.fast', id));
     this.fastMode = fast === null ? null : fast === 'on';
     this.ultrafast = Store.kv.get(MacScope.key('composer.ultrafast', id)) === 'on';
+    this.unseenReplies = AppModel.decodeUnseen(Store.kv.get(MacScope.key('threads.unseen', id)));
   }
 
   private saveMacPref(value: string | null, base: string): void {
@@ -435,6 +467,9 @@ export class AppModel implements ThreadHost {
     Store.kv.del(MacScope.key('composer.fast', id));
     Store.kv.del(MacScope.key('composer.ultrafast', id));
     Store.kv.del(MacScope.key(SendOutbox.base, id));
+    Store.kv.del(MacScope.key('threads.unseen', id));
+    ComposerDrafts.clearMac(id);
+    ThreadCache.clearMac(id);
   }
 
   setSelectedModel(model: string | null): void {
@@ -518,7 +553,8 @@ export class AppModel implements ThreadHost {
       : new DirectBackend(p.link.target, identity);
     const s = new ThreadSocket(b);
     this.backend = b;
-    this.api = new AlmaAPI(b, pairingId);
+    const api = new AlmaAPI(b, pairingId);
+    this.api = api;
     this.socket = s;
     this.status = new ConnectionStatus('connecting', '');
     this.cancelOfflineTimer();
@@ -526,7 +562,16 @@ export class AppModel implements ThreadHost {
       this.handle(e);
     });
     s.start();
-    const api = this.api;
+    if (!this.threadsLoaded && this.threads.length === 0) {
+      const cached = new ThreadCache(pairingId).list();
+      if (cached !== null) {
+        api.seedListing(cached.listing);
+        this.threads = AppModel.listed(cached.threads);
+        if (this.workspaces.length === 0) {
+          this.workspaces = cached.workspaces;
+        }
+      }
+    }
     this.bootstrap(api, b).catch((e: Error) => {
     });
   }
@@ -552,6 +597,8 @@ export class AppModel implements ThreadHost {
       this.workspaces = workspaces;
       this.threadLabels = labels;
       this.threadsLoaded = true;
+      this.reconcileUnseenReplies();
+      this.saveThreadCache(api);
       this.lookupPendingThread(true);
       if (this.selectedModel === null || !AppModel.hasModel(models, this.selectedModel)) {
         let pick: string | null = null;
@@ -865,8 +912,7 @@ export class AppModel implements ThreadHost {
   openThreadNow(id: string): void {
     this.openThreadId = id;
     this.openThreadModel(id);
-    LocalNotify.cancel(id).catch((e: Error) => {
-    });
+    this.markReplySeen(id);
     this.notify();
   }
 
@@ -948,8 +994,7 @@ export class AppModel implements ThreadHost {
     if (m !== null && m.needsLoad()) {
       m.load();
     }
-    LocalNotify.cancel(id).catch((e: Error) => {
-    });
+    this.markReplySeen(id);
     this.notify();
     return m;
   }
@@ -1005,6 +1050,10 @@ export class AppModel implements ThreadHost {
     return pending !== undefined ? pending : t.isFavorited;
   }
 
+  isFavoritePending(t: ChatThread): boolean {
+    return this.pendingFavorites.has(t.id);
+  }
+
   private static listed(list: ChatThread[]): ChatThread[] {
     const out: ChatThread[] = [];
     for (const t of list) {
@@ -1023,20 +1072,34 @@ export class AppModel implements ThreadHost {
           this.threads.splice(i, 1);
         }
       }
+      this.clearUnseen(t.id);
       return;
+    }
+    let incoming = t;
+    for (const cur of this.threads) {
+      if (cur.id === t.id && cur.readAt !== null && (incoming.readAt === null || cur.readAt > incoming.readAt)) {
+        incoming = t.clone();
+        incoming.readAt = cur.readAt;
+        break;
+      }
     }
     let found = false;
     for (let i = 0; i < this.threads.length; i++) {
-      if (this.threads[i].id === t.id) {
-        this.threads[i] = t;
+      if (this.threads[i].id === incoming.id) {
+        this.threads[i] = incoming;
         found = true;
         break;
       }
     }
     if (!found) {
-      this.threads.unshift(t);
+      this.threads.unshift(incoming);
     }
     this.threads.sort((a: ChatThread, b: ChatThread): number => b.updatedAt - a.updatedAt);
+    if (incoming.isArchived()) {
+      this.clearUnseen(incoming.id);
+    } else if (incoming.readAt !== null) {
+      this.clearUnseenUpTo(incoming.id, incoming.readAt);
+    }
   }
 
   private bumpThreadActivity(id: string, given: number, coalesce: boolean): void {
@@ -1101,6 +1164,7 @@ export class AppModel implements ThreadHost {
     }
     if (fetched !== null && this.threadsFetchSeq === tSeq) {
       this.threads = AppModel.listed(fetched);
+      this.reconcileUnseenReplies();
       this.lookupPendingThread(true);
     }
     const ws = await wsP;
@@ -1115,12 +1179,148 @@ export class AppModel implements ThreadHost {
     if (this.api === api && this.settingsFetchSeq === sSeq && settings !== null) {
       this.adoptSettings(settings);
     }
+    if (fetched !== null && this.api === api && this.threadsFetchSeq === tSeq) {
+      this.saveThreadCache(api);
+    }
     this.notify();
   }
 
-  private adoptSettings(s: AppSettings): void {
-    this.settings = s;
+  private saveThreadCache(api: AlmaAPI): void {
+    if (this.api !== api) {
+      return;
+    }
+    const sent = api.listing;
+    if (sent === null) {
+      return;
+    }
+    new ThreadCache(this.pairing !== null ? this.pairing.id : null).save(sent, this.workspaces);
+  }
+
+  private assignSettings(s: AppSettings): void {
+    this.settings = s.clone();
     this.settingsFresh = true;
+  }
+
+  private adoptSettings(s: AppSettings): void {
+    if (this.foldRunning || this.foldQueue.length > 0) {
+      const next = s.clone();
+      next.toolCardDefaultExpand = this.settings.toolCardDefaultExpand;
+      next.autoCollapseReasoning = this.settings.autoCollapseReasoning;
+      this.settings = next;
+      this.settingsFresh = true;
+      return;
+    }
+    this.assignSettings(s);
+  }
+
+  setFoldTools(tools: string): void {
+    this.setFold(new FoldChange(ActivityFolding.normalizeTools(tools), null));
+  }
+
+  setFoldThinking(on: boolean): void {
+    this.setFold(new FoldChange(null, on));
+  }
+
+  voiceAutoRead(): boolean {
+    return this.tick >= 0 && VoiceOut.shared().autoRead;
+  }
+
+  setVoiceAutoRead(on: boolean): void {
+    VoiceOut.shared().setAutoRead(on);
+    this.notify();
+  }
+
+  voicePhoneFirst(): boolean {
+    return this.tick >= 0 && VoiceOut.shared().phoneFirst;
+  }
+
+  setVoicePhoneFirst(on: boolean): void {
+    VoiceOut.shared().setPhoneFirst(on);
+    this.notify();
+  }
+
+  dismissFoldError(): void {
+    if (this.foldErrorText === null) {
+      return;
+    }
+    this.foldErrorText = null;
+    this.notify();
+  }
+
+  private setFold(change: FoldChange): void {
+    const api = this.api;
+    if (api === null) {
+      return;
+    }
+    if (!this.foldRunning) {
+      this.foldSaved = this.settings.clone();
+    }
+    this.settings = change.apply(this.settings);
+    this.foldQueue.push(change);
+    this.foldErrorText = null;
+    this.notify();
+    if (this.foldRunning) {
+      return;
+    }
+    this.foldRunning = true;
+    this.foldApi = api;
+    this.drainFolds(api).then((lost: boolean) => {
+      if (this.foldApi !== api || this.api !== api) {
+        return;
+      }
+      this.foldRunning = false;
+      this.foldApi = null;
+      if (lost) {
+        this.refreshSettings().catch((e: Error) => {
+        });
+      }
+    }).catch((e: Error) => {
+      if (this.foldApi === api) {
+        this.foldRunning = false;
+        this.foldApi = null;
+      }
+    });
+  }
+
+  private async drainFolds(api: AlmaAPI): Promise<boolean> {
+    let lost = false;
+    while (this.foldQueue.length > 0) {
+      const change = this.foldQueue[0];
+      let answer: AppSettings | null = null;
+      let failure: string | null = null;
+      try {
+        answer = await api.setFolding(change.tools, change.foldsThinking);
+      } catch (e) {
+        failure = errorMessage(e);
+      }
+      if (this.foldApi !== api || this.api !== api) {
+        return false;
+      }
+      this.foldQueue.shift();
+      if (answer !== null) {
+        this.foldSaved = answer;
+        if (this.foldQueue.length === 0) {
+          this.assignSettings(answer);
+        }
+      } else {
+        let newer = false;
+        for (const pending of this.foldQueue) {
+          if (pending.sameKey(change)) {
+            newer = true;
+            break;
+          }
+        }
+        if (!newer && this.foldSaved !== null) {
+          this.settings = change.undo(this.settings, this.foldSaved);
+        }
+        lost = true;
+        this.foldErrorText = failure !== null && failure.length > 0
+          ? failure
+          : 'The computer didn’t save that setting.';
+      }
+      this.notify();
+    }
+    return lost;
   }
 
   async refreshSettings(): Promise<void> {
@@ -1246,8 +1446,14 @@ export class AppModel implements ThreadHost {
       this.openThreadId = null;
     }
     this.notify();
+    const mac = this.pairing !== null ? this.pairing.id : null;
     try {
       await api.deleteThread(id);
+      new ThreadCache(mac).remove(id);
+      ComposerDrafts.clearThread(id, mac);
+      this.clearUnseen(id);
+      this.pendingFavorites.delete(id);
+      this.heldActivity.delete(id);
       this.deletedTick++;
       if (previousModel !== undefined) {
         previousModel.dispose();
@@ -1438,6 +1644,105 @@ export class AppModel implements ThreadHost {
     this.notify();
   }
 
+  canArchive(t: ChatThread): boolean {
+    return !t.isArchived() && !this.isThreadWorking(t);
+  }
+
+  async archiveThread(id: string): Promise<void> {
+    await this.setThreadStatus(id, 'archived');
+  }
+
+  async unarchiveThread(id: string): Promise<void> {
+    let target = 'inbox';
+    for (const t of this.threads) {
+      if (t.id === id) {
+        if (!t.isArchived()) {
+          return;
+        }
+        if (t.archivedFrom !== null && t.archivedFrom.length > 0 && t.archivedFrom !== 'archived') {
+          target = t.archivedFrom;
+        }
+        break;
+      }
+    }
+    await this.setThreadStatus(id, target);
+  }
+
+  private async setThreadStatus(id: string, status: string): Promise<void> {
+    const api = this.api;
+    if (api === null || id.startsWith('draft-')) {
+      return;
+    }
+    let at = -1;
+    for (let i = 0; i < this.threads.length; i++) {
+      if (this.threads[i].id === id) {
+        at = i;
+        break;
+      }
+    }
+    if (at < 0) {
+      return;
+    }
+    const before = this.threads[at];
+    if (status === 'archived' && !this.canArchive(before)) {
+      return;
+    }
+    if (before.gtdStatus === status) {
+      return;
+    }
+    const wasArchived = before.isArchived();
+    const local = before.clone();
+    local.gtdStatus = status;
+    local.archivedFrom = status === 'archived' ? before.gtdStatus : null;
+    this.threads[at] = local;
+    const model = this.threadModels.get(id);
+    if (model !== undefined && model.thread !== null) {
+      model.thread.gtdStatus = local.gtdStatus;
+      model.thread.archivedFrom = local.archivedFrom;
+    }
+    if (status === 'archived') {
+      this.clearUnseen(id);
+    }
+    this.threadsFetchSeq++;
+    this.notify();
+    try {
+      const meta = new Map<string, J>();
+      meta.set('gtdStatus', J.vStr(status));
+      meta.set('archivedFrom', status === 'archived' ? J.vStr(before.gtdStatus) : J.vNull());
+      const fields = new Map<string, J>();
+      fields.set('metadata', J.vObj(meta));
+      fields.set('skipUpdatedAt', J.vBool(true));
+      await api.updateThread(id, J.vObj(fields));
+    } catch (e) {
+      if (this.api !== api) {
+        return;
+      }
+      for (let i = 0; i < this.threads.length; i++) {
+        if (this.threads[i].id !== id) {
+          continue;
+        }
+        const cur = this.threads[i];
+        if (cur.gtdStatus !== status) {
+          break;
+        }
+        const back = cur.clone();
+        back.gtdStatus = before.gtdStatus;
+        back.archivedFrom = before.archivedFrom;
+        this.threads[i] = back;
+        const m = this.threadModels.get(id);
+        if (m !== undefined && m.thread !== null) {
+          m.thread.gtdStatus = back.gtdStatus;
+          m.thread.archivedFrom = back.archivedFrom;
+        }
+        if (wasArchived && status !== 'archived') {
+          this.clearUnseenUpTo(id, this.latestActivity(back));
+        }
+        break;
+      }
+      this.notify();
+    }
+  }
+
   // MARK: Events
 
   private static isHerdrFollowUp(data: J): boolean {
@@ -1468,6 +1773,9 @@ export class AppModel implements ThreadHost {
   }
 
   private removeThreadLocally(id: string): void {
+    const mac = this.pairing !== null ? this.pairing.id : null;
+    new ThreadCache(mac).remove(id);
+    ComposerDrafts.clearThread(id, mac);
     for (let i = this.threads.length - 1; i >= 0; i--) {
       if (this.threads[i].id === id) {
         this.threads.splice(i, 1);
@@ -1484,13 +1792,328 @@ export class AppModel implements ThreadHost {
     if (this.openThreadId === id) {
       this.openThreadId = null;
     }
+    this.dropPendingDelete(id);
+    this.clearUnseen(id);
   }
 
   setForeground(on: boolean): void {
     this.foreground = on;
-    if (!on) {
-      VoiceRecorder.shared().cancel();
-      VoiceNotePlayer.shared().stop();
+    if (on) {
+      if (this.openThreadId !== null) {
+        this.markReplySeen(this.openThreadId);
+        this.notify();
+      }
+      return;
+    }
+    ComposerDrafts.flush();
+    const models = this.openThreadModels();
+    for (const m of models) {
+      m.flushCache();
+    }
+    VoiceRecorder.shared().cancel();
+    VoiceNotePlayer.shared().stop();
+    VoiceOut.shared().stop();
+  }
+
+  isPendingDelete(id: string): boolean {
+    return this.pendingDeleteIds.has(id);
+  }
+
+  undoDeleteText(): string | null {
+    return this.undoDeleteNote;
+  }
+
+  scheduleDelete(ids: string[]): void {
+    const valid: string[] = [];
+    for (const id of ids) {
+      if (id.startsWith('draft-') || this.pendingDeleteIds.has(id)) {
+        continue;
+      }
+      let exists = false;
+      for (const t of this.threads) {
+        if (t.id === id) {
+          exists = true;
+          break;
+        }
+      }
+      if (exists) {
+        valid.push(id);
+      }
+    }
+    if (valid.length === 0) {
+      return;
+    }
+    if (this.undoDeleteIds.length > 0) {
+      this.settlePendingDelete();
+    }
+    for (const id of valid) {
+      this.pendingDeleteIds.add(id);
+      this.undoDeleteIds.push(id);
+    }
+    this.undoDeleteNote = valid.length === 1 ? 'Chat deleted' : String(valid.length) + ' chats deleted';
+    this.undoDeleteTimer = setTimeout(() => {
+      this.undoDeleteTimer = -1;
+      this.settlePendingDelete();
+    }, AppModel.undoDeleteKeepMs);
+    this.notify();
+  }
+
+  undoDelete(): void {
+    if (this.undoDeleteIds.length === 0) {
+      return;
+    }
+    this.cancelUndoDeleteTimer();
+    for (const id of this.undoDeleteIds) {
+      this.pendingDeleteIds.delete(id);
+    }
+    this.undoDeleteIds = [];
+    this.undoDeleteNote = null;
+    this.notify();
+  }
+
+  private cancelUndoDeleteTimer(): void {
+    if (this.undoDeleteTimer !== -1) {
+      clearTimeout(this.undoDeleteTimer);
+      this.undoDeleteTimer = -1;
+    }
+  }
+
+  private cancelUndoDelete(): void {
+    this.cancelUndoDeleteTimer();
+    this.pendingDeleteIds.clear();
+    this.undoDeleteIds = [];
+    this.undoDeleteNote = null;
+  }
+
+  private dropPendingDelete(id: string): void {
+    if (!this.pendingDeleteIds.has(id)) {
+      return;
+    }
+    this.pendingDeleteIds.delete(id);
+    const kept: string[] = [];
+    for (const x of this.undoDeleteIds) {
+      if (x !== id) {
+        kept.push(x);
+      }
+    }
+    this.undoDeleteIds = kept;
+    if (kept.length === 0) {
+      this.cancelUndoDeleteTimer();
+      this.undoDeleteNote = null;
+    } else {
+      this.undoDeleteNote = kept.length === 1 ? 'Chat deleted' : String(kept.length) + ' chats deleted';
+    }
+  }
+
+  private settlePendingDelete(): void {
+    this.cancelUndoDeleteTimer();
+    const ids = this.undoDeleteIds.slice();
+    this.undoDeleteIds = [];
+    this.undoDeleteNote = null;
+    if (ids.length === 0) {
+      return;
+    }
+    for (const id of ids) {
+      this.deleteThread(id).catch((e: Error) => {
+      });
+    }
+    this.pendingDeleteIds = new Set<string>();
+    this.notify();
+  }
+
+  // MARK: New replies
+
+  private static decodeUnseen(raw: string | null): Map<string, number> {
+    const out = new Map<string, number>();
+    if (raw === null || raw.length === 0) {
+      return out;
+    }
+    for (const line of raw.split('\n')) {
+      const fields = line.split('\t');
+      if (fields.length !== 2 || fields[0].length === 0 || fields[1].length === 0) {
+        continue;
+      }
+      const at = Number(fields[1]);
+      if (isNaN(at)) {
+        continue;
+      }
+      out.set(fields[0], at);
+    }
+    return out;
+  }
+
+  private saveUnseenReplies(): void {
+    if (this.pairing === null) {
+      return;
+    }
+    const key = MacScope.key('threads.unseen', this.pairing.id);
+    if (this.unseenReplies.size === 0) {
+      Store.kv.del(key);
+      return;
+    }
+    const ids: string[] = [];
+    this.unseenReplies.forEach((at: number, id: string) => {
+      ids.push(id);
+    });
+    ids.sort();
+    const lines: string[] = [];
+    for (const id of ids) {
+      const at = this.unseenReplies.get(id);
+      if (at !== undefined) {
+        lines.push(id + '\t' + String(at));
+      }
+    }
+    Store.kv.set(key, lines.join('\n'));
+  }
+
+  private clearUnseen(id: string): boolean {
+    if (!this.unseenReplies.has(id)) {
+      return false;
+    }
+    this.unseenReplies.delete(id);
+    this.saveUnseenReplies();
+    return true;
+  }
+
+  private clearUnseenUpTo(id: string, at: number): boolean {
+    const unseen = this.unseenReplies.get(id);
+    if (unseen === undefined || at < unseen) {
+      return false;
+    }
+    this.unseenReplies.delete(id);
+    this.saveUnseenReplies();
+    return true;
+  }
+
+  private latestActivity(t: ChatThread): number {
+    const held = this.heldActivity.get(t.id) ?? 0;
+    return held > t.updatedAt ? held : t.updatedAt;
+  }
+
+  isUnread(t: ChatThread): boolean {
+    return this.unseenReplies.has(t.id) && !t.isArchived() && !this.isThreadWorking(t);
+  }
+
+  private postRead(id: string): void {
+    const api = this.api;
+    if (api === null || id.startsWith('draft-')) {
+      return;
+    }
+    api.markRead(id).then((readAt: number | null) => {
+      if (this.api !== api || readAt === null) {
+        return;
+      }
+      this.noteReadAt(id, readAt);
+    }).catch((e: Error) => {
+    });
+  }
+
+  markReplySeen(id: string): void {
+    if (id.startsWith('draft-')) {
+      return;
+    }
+    LocalNotify.cancel(id).catch((e: Error) => {
+    });
+    const unseen = this.unseenReplies.has(id);
+    this.clearUnseen(id);
+    let needRead = unseen;
+    const t = this.threadSummaryNow(id);
+    if (t !== null) {
+      const latest = this.latestActivity(t);
+      if (t.readAt === null || t.readAt < latest) {
+        needRead = true;
+      }
+    }
+    if (needRead) {
+      this.postRead(id);
+    }
+  }
+
+  markReadHere(id: string): void {
+    this.markReplySeen(id);
+    this.notify();
+  }
+
+  private noteReadAt(id: string, at: number): void {
+    let changed = false;
+    for (let i = 0; i < this.threads.length; i++) {
+      const t = this.threads[i];
+      if (t.id !== id) {
+        continue;
+      }
+      if (t.readAt === null || t.readAt < at) {
+        const c = t.clone();
+        c.readAt = at;
+        this.threads[i] = c;
+        changed = true;
+      }
+    }
+    const m = this.threadModels.get(id);
+    if (m !== undefined && m.thread !== null) {
+      if (m.thread.readAt === null || m.thread.readAt < at) {
+        m.thread.readAt = at;
+      }
+    }
+    if (this.clearUnseenUpTo(id, at)) {
+      changed = true;
+    }
+    if (changed) {
+      this.notify();
+    }
+  }
+
+  private noteReplyEnded(id: string): void {
+    if (id.startsWith('draft-')) {
+      return;
+    }
+    if (this.foreground && this.openThreadId === id) {
+      this.postRead(id);
+      return;
+    }
+    const t = this.threadSummaryNow(id);
+    if (t !== null) {
+      if (t.isArchived() || t.isHidden) {
+        return;
+      }
+    } else if (this.threadsLoaded) {
+      return;
+    }
+    const at = Date.now();
+    const had = this.unseenReplies.get(id);
+    if (had !== undefined && had >= at) {
+      return;
+    }
+    this.unseenReplies.set(id, at);
+    this.saveUnseenReplies();
+  }
+
+  private reconcileUnseenReplies(): void {
+    if (this.unseenReplies.size === 0) {
+      return;
+    }
+    let changed = false;
+    const next = new Map<string, number>();
+    this.unseenReplies.forEach((at: number, id: string) => {
+      let found: ChatThread | null = null;
+      for (const t of this.threads) {
+        if (t.id === id) {
+          found = t;
+          break;
+        }
+      }
+      let keep = found !== null && !found.isArchived();
+      if (keep && found !== null && found.readAt !== null && found.readAt >= at) {
+        keep = false;
+      }
+      if (keep) {
+        next.set(id, at);
+      } else {
+        changed = true;
+      }
+    });
+    if (changed) {
+      this.unseenReplies = next;
+      this.saveUnseenReplies();
     }
   }
 
@@ -1662,6 +2285,15 @@ export class AppModel implements ThreadHost {
       }
     } else if (type === 'generating_snapshot') {
       const next = AppModel.stringSet(e.data, 'ids');
+      const wasCurrent = this.generatingIdsCurrent;
+      const previous = this.generatingIds;
+      if (wasCurrent) {
+        for (const id of previous) {
+          if (!next.has(id)) {
+            this.noteReplyEnded(id);
+          }
+        }
+      }
       this.generatingIds = next;
       this.generatingIdsCurrent = true;
       const now = Date.now();
@@ -1691,6 +2323,7 @@ export class AppModel implements ThreadHost {
         } else {
           if (was) {
             this.generatingIds.delete(id);
+            this.noteReplyEnded(id);
           }
         }
         for (const t of this.threads) {
@@ -1730,6 +2363,12 @@ export class AppModel implements ThreadHost {
     } else if (type === 'settings_changed') {
       this.refreshSettings().catch((err: Error) => {
       });
+    } else if (type === 'thread_read') {
+      const id = e.threadId();
+      const at = e.data.num('at');
+      if (id !== null && at !== null) {
+        this.noteReadAt(id, at);
+      }
     } else if (type === 'providers_changed') {
       this.refreshModels().catch((err: Error) => {
       });

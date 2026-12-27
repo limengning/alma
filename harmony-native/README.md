@@ -61,7 +61,59 @@ rendered from `metadata.voice` (play/pause button, waveform bars, duration
 clock), playback of a valid server clip with backend fetch and local cache,
 pause, seek by tapping the waveform and completion, cancel/background/thread
 switch cleanup of recordings, and silent recovery when a clip cannot be
-played.
+played, and cross-restart thread caching and composer drafts: the per-Mac
+thread list (`list.json` plus replayed `list-changes.jsonl` delta lines) and
+conversations stored under `cache/threads/<pairing>`, cached thread list and
+conversation visible after force-stop with the backend offline, ETag `304`
+revalidation, a server `delta=1` difference applied and appended to
+`list-changes.jsonl` without rewriting `list.json` (through a local
+delta-returning proxy), delta replay on the next offline cold start, per-Mac
+isolation when switching computers, per-thread composer drafts saved across
+force-stop and restored on thread switch, the `Draft` thread-list indicator
+(working state takes priority), clearing drafts on send / queue / voice send,
+preserving a saved draft across edit cancel and edit send, and deleting a
+thread's cached conversation and draft with it.
+
+Voice-note transcription and read-aloud were verified on the emulator against
+isolated backend servers and a local fixture proxy. After recording, the
+composer shows `Transcribing…` with Cancel while `POST /api/speech/transcribe`
+receives the M4A bytes (`content-type: audio/mp4`, `x-alma-audio-type:
+audio/mp4`); the returned transcript becomes the message text for a voice-only
+send or follows a typed draft after a space, the draft is cleared on send, and
+the voice note uploads through `POST /api/voice-notes`. Cancel during
+transcription restores the composer with the typed draft intact and removes
+the pending recording; leaving the thread during transcription discards it
+without sending; HTTP 400/502 transcription responses fall back to sending the
+voice note without a transcript (keeping typed text, or sending an empty-text
+voice message). Read-aloud was checked through the Settings Voice card
+(`Read Alma's replies aloud`, `Read with the phone's voice`, footer `On, her
+reply to each message you send, is read out. Her speaker reads any reply.`),
+whose toggles persist in preferences. Per-message Read/Stop controls and
+automatic reading after a completed turn fetched sentence chunks from
+`POST /api/tts/generate` (lookahead 2) and played the returned WAV clips in
+order; Stop halted the rest, and reading stopped when the app went to the
+background, a recording started, or a voice capsule was tapped. When the Mac
+voice failed, an English reply showed the `Couldn't Read Aloud` alert with
+`Mac voice offline` plus `This phone has no text-to-speech voice for this
+language to read it instead.`, while a Chinese reply fell back to
+CoreSpeechKit
+(`zh-CN` spoke `你好，这是中文回复。`). With phone-first enabled, a Chinese
+reply was spoken by CoreSpeechKit with no `/api/tts/generate` request.
+Auto-read ran once per completed reply for typed sends, voice sends, and the
+first reply of a new draft chat after its server thread id was assigned.
+
+The upstream mobile changes merged into this client add a redesigned thread
+list: date section headers (Today, Yesterday, dated), a tail showing
+Working…, a blue unread dot or the last-message time, an Archived chats view
+with an `Archived (N)` footer, optimistic archive / unarchive with rollback,
+Mark as Read, and undoable delete (4 s grace with a `Chat deleted` / `N chats
+deleted` toast and Undo, settled before switching computers). New replies are
+tracked per pairing from background generation ends and `thread_read`
+events, cleared on open/foreground/Mark as Read, and synced with
+`POST /api/threads/:id/read`. Reasoning and tool parts fold from server-backed
+Chat settings (Tool calls Automatic / Expanded / Folded, Fold thinking
+Off / On) with per-part tap overrides that last until the view is reopened,
+and a chat closes when swiped right from the timeline.
 
 Not verified: physical-device install (the HAP has no `signingConfigs`, so a
 real phone needs signing in DevEco Studio), QR scanning with a real camera,
@@ -78,13 +130,34 @@ unavailable/preferences-fallback path
 (Asset Store worked on the emulator), the `403 device_revoked` flow, and the
 encrypted E2E relay against a live relay server (the tunnel compiles and
 shares the transport code, but no relay server was available during testing;
-direct pairings are verified). Voice capture on the emulator is limited by
+direct pairings are verified). The bundled backend answers `delta=1` with a
+full list, so the delta response branch was verified with a local proxy that
+returned a valid delta object; a backend that emits deltas was not available
+during testing. The thread-cache pruning bounds (40 cached threads, 60
+messages per conversation, 64 MB file cap) and reaction serialization in
+cached conversations were exercised in code paths/review rather than
+stress-tested. The new archive/unarchive, undo-delete, new-reply/read-sync and
+folding-settings flows were compiled and the app was launched on the emulator
+with the grouped thread list, the thread action sheet (Mark as Read /
+Archive) and the Settings Chat card rendering, but their end-to-end server
+round trips (including rollback, undo timing, read sync and settings
+persistence) were not exercised because the isolated test backend stopped
+during the smoke test. Voice capture on the emulator is limited by
 its missing host microphone (`express_mic` fails to open a capture device),
-so recordings there are silent M4A files with no audio track; real-device
-microphone capture and audible playback have not been tested, nor have the
-microphone permission denial path, the server `404` voice fallback for
-older backends, attachment-plus-voice combined sends, or waiting out the
-full 120 s auto-stop.
+so recordings there are silent 259-byte M4A files with no audio track; real
+speech recognition with a configured cloud speech provider was therefore not
+exercised (transcription used fixture responses matching the backend contract
+with different delays and HTTP errors, and no real audio was transcribed).
+Real-device microphone capture and audible playback have not been tested, nor
+have the microphone permission denial path, the server `404` voice fallback
+for older backends, attachment-plus-voice combined sends, or waiting out the
+full 120 s auto-stop. For read-aloud, the Mac voice used fixture WAV clips
+rather than a real Mac TTS voice; the emulator's en-US CoreSpeechKit engine
+failed to create (`50008 Invalid relative path`), so the English phone-voice
+fallback was not exercised (zh-CN was audible and verified). The 12 s/60 s
+piece timeouts, 120 s Mac cooldown, and the silent/no-output, hidden-repeat
+and compaction-summary auto-read filters were covered by code review rather
+than end-to-end tests.
 
 ## Build and run
 
@@ -198,11 +271,14 @@ harmony-native/
       InnerFrame.ets               E2E inner frame encode/decode (JSON + binary)
       RelayTunnel.ets              relay WebSocket, handshake, tunneled HTTP/WS
       Backend.ets                  DirectBackend, RelayBackend, HTTP/WS transport
-      AlmaAPI.ets                  REST client (threads, messages, models, settings)
+      AlmaAPI.ets                  REST client (threads, messages, models, settings,
+                                   speech transcription, Mac TTS)
       ThreadSocket.ets             /ws/threads WebSocket protocol
       Models.ets                   thread/message/part/model/workspace JSON models
       ThreadLedger.ets             desktop thread-state ledger + RowKeys.keyed
       DeltaAccumulator.ets         live delta accumulation and gap resync
+      ActivityFolding.ets          tool/reasoning folding defaults and overrides
+      ChatDays.ets                 thread-list day headers and list timestamps
       Support.ets                  outbox, retry status, stream/fetch pacers
       ThreadModel.ets              per-thread state machine (load, send, stream, queue)
       Pairing.ets                  pairing links, pairing store, device identity
@@ -211,8 +287,12 @@ harmony-native/
       VoiceNotes.ets               voice recording/cache files, relocating, pruning
       VoiceRecorder.ets            AVRecorder m4a capture, live levels, 120 s limit
       VoicePlayer.ets              shared AVPlayer voice capsule playback/seek
+      VoiceOut.ets                 read-aloud text cleanup, Mac TTS clips,
+                                   CoreSpeechKit phone voice, auto-read coordination
       DiskCache.ets                500 MB LRU disk cache for remote file bytes
       RemoteImages.ets             backend/direct image fetch, decode, coalescing
+      ThreadCache.ets              per-Mac thread-list/conversation disk cache
+      ComposerDrafts.ets           per-Mac debounced composer draft store
       LocalNotify.ets              local reply notifications + tap routing
       Store.ets                    preferences-backed KV (non-secret app state)
       Json.ets                     custom JSON parser/writer
@@ -233,10 +313,13 @@ harmony-native/
       FileCard.ets                 file attachment card, tap opens system viewer
       VoiceCapsule.ets             play/pause voice capsule, waveform bars, clock
       PairingView.ets              scan QR / paste link, camera permission
-      ThreadsView.ets              chat list, search, actions, Mac sheet
-      ChatView.ets                 chat timeline, composer, attachments, recording
-      MessageRow.ets               one message row + parts, voice capsule, actions
-      SettingsView.ets             connection, appearance, notifications, computers
+      ThreadsView.ets              grouped chat list, archived view, actions, Mac sheet
+      ChatView.ets                 chat timeline, composer, attachments, recording,
+                                   transcription state, auto-read scheduling
+      MessageRow.ets               one message row + parts, voice capsule, actions,
+                                   Read / Stop button
+      SettingsView.ets             connection, appearance, notifications, Voice,
+                                   computers
 ```
 
 ## Architecture
@@ -399,6 +482,46 @@ tunnel drops, and persists the voice note in the outbox for Retry and
 restore; `MessageRow` renders `VoiceCapsule` above text parts for messages
 whose `metadata.voice` parses as a `VoiceNote`.
 
+Voice-note transcription runs after `VoiceRecorder` finishes a recording and
+before the message is sent. `ChatView.finishVoice` reads the M4A file, calls
+`AlmaAPI.transcribeSpeech` (`POST /api/speech/transcribe`, JSON response
+`{text, language}`, max 25 MB, headers `content-type` and
+`x-alma-audio-type`), and keeps a `transcribingVoice` state that swaps the
+composer for a spinner, `Transcribing…` text and a Cancel button. The
+transcript is trimmed and merged as `typed + ' ' + transcript` (or just one
+of them when either is empty); transcription failures are swallowed so the
+voice note still sends with whatever was typed. A `voiceRun` counter guards
+stale completions: Cancel, model changes, thread switches, swipe-back and
+disappearance invalidate the in-flight request and remove the pending
+recording. Sending records the expect-reply marker through
+`VoiceOut.expectReply` before `ThreadModel.send` so auto-read works even for
+a new draft thread whose server id is adopted later
+(`VoiceOut.renameThread` migrates the marker).
+
+`VoiceOut.ets` implements read-aloud. `SpeechText` strips fenced code, images,
+links, URLs, HTML, Markdown markers and table rules, then splits the result
+into sentences and chunks capped at 30 Han / 80 Latin characters. The
+singleton `VoiceOut` streams chunks from the paired computer through
+`POST /api/tts/generate` (`{text}` JSON to WAV) with a lookahead of two
+requests, plays each WAV clip through `AVPlayer` using temporary
+`cache/VoiceNotes/voice-out-<uuid>.wav` files removed after playback, and
+falls back to the phone's CoreSpeechKit `textToSpeech` voice when the Mac
+fails or times out (12 s per piece when the phone can speak, 60 s when it is
+the only voice, 120 s Mac cooldown after a fallback). `ensureEngine` creates
+`zh-CN` (person 13) and `en-US` (person 8) engines online; unsupported
+languages or engine creation failures count as "no phone voice" and compose
+the `Couldn't Read Aloud` alert with `This phone has no text-to-speech voice
+for this language to read it instead.`. Settings keys `voiceOut.autoRead` and
+`voiceOut.phoneFirst` back the Voice card (phone-first skips Mac TTS when the
+phone has a voice for the reply language). `expectReply`/`turnEnded` track
+which assistant messages existed before a send, ignore compaction summaries,
+hidden `personalDuplicateOf` repeats and `(no output)`-style sentinels, read
+only new assistant replies within a 15-minute window and once per turn, and
+`ChatView` schedules `turnEnded` 400 ms after generation finishes only while
+the app is foregrounded. Recording, voice-capsule playback and backgrounding
+each call `VoiceOut.stop()`, and `leave`/thread switch clears the pending
+expectation and stops playback.
+
 `SecureStore` stores connect codes and per-Mac device identities in Asset
 Store Kit (alias `alma.<key>`, `DEVICE_FIRST_UNLOCKED`, overwrite on
 add/update); non-secret app state remains in the `alma` preferences file. If
@@ -423,12 +546,22 @@ delivered (remote push through a relay or Mac is not implemented).
   (QR or link), forget computer with confirmation, per-Mac device identity.
 - Connection state: connecting/online/offline/not-paired status, retry button,
   foreground resume/reconnect, device-revoked detection, bootstrap retries.
-- Thread list: server-side list with delta/ETag refresh, search by title/
-  model, favorites star and toggle, rename, delete with confirmation,
-  working indicator, new chat, load/empty/offline states.
-- Chat: streaming assistant text and reasoning, collapsible reasoning with
-  duration, tool cards (name, running/done/failed, completion result,
-  streaming stdout/stderr, input/output expansion), Markdown rendering
+- Thread list: server-side list with ETag/304 and `delta=1` refresh, cached
+  cold-start list with offline reading, day headers (Today / Yesterday /
+  dated), tail state (Working… / unread dot / time), search by title/model,
+  favorites star and toggle, rename, Mark as Read, Archive / Unarchive with an
+  `Archived (N)` view, delete with a 4 s undo toast settled before switching
+  computers, working and `Draft` indicators, new chat, load/empty/offline
+  states.
+- New replies: per-pairing persisted unread tracking from background
+  generation ends, cleared by opening the thread, foregrounding or Mark as
+  Read, and synced through `POST /api/threads/:id/read` and monotonic
+  `thread_read` updates.
+- Chat: streaming assistant text and reasoning, folding of reasoning and tool
+  cards driven by Chat settings (Tool calls Automatic / Expanded / Folded,
+  Fold thinking Off / On) with per-part tap overrides, tool cards (name,
+  running/done/failed, completion result, streaming stdout/stderr,
+  input/output expansion), Markdown rendering
   (headings, inline styles, links in the in-app browser, quotes, lists,
   highlighted code blocks with Copy, Mermaid fences rendered as inline
   diagrams with Code/Diagram toggle and Copy plus a full-screen viewer,
@@ -448,9 +581,13 @@ delivered (remote push through a relay or Mac is not implemented).
   compaction running/result/error notice, attachment menu (Photos, Take
   Photo, Choose File, Paste Image) with preview chips, remove buttons, image
   downscaling/JPEG conversion, 20 MB per-file and 8-attachment limits,
-  vision-model gating, and a Mic button that records a voice message while
+  vision-model gating, per-thread drafts persisted across restarts and
+  cleared on normal/queue/voice send (edit text is never saved, cancelling
+  or sending an edit restores the saved draft), and a Mic button that records
+  a voice message while
   the composer shows the recording strip (live level bars, elapsed clock,
-  Cancel, Send) or a starting/finishing spinner.
+  Cancel, Send), a starting/finishing spinner, or `Transcribing…` with Cancel
+  while a recorded voice note is being transcribed.
 - Voice messages: tap-to-record standalone voice notes (AAC `.m4a`, mono
   24 kHz, 32 kbps, up to 120 s) with live peak levels sampled every 50 ms and
   reduced to at most 64 waveform points, minimum 200 ms length, recording
@@ -467,6 +604,20 @@ delivered (remote push through a relay or Mac is not implemented).
   Older backends without `/api/voice-notes` fall back to a text message when
   words/files were typed, or show "This computer doesn't support voice
   messages." for voice-only sends.
+- Voice transcription: recorded voice notes are sent to
+  `POST /api/speech/transcribe` with the clip's media type before upload; the
+  transcript is appended to any typed draft and becomes the message text,
+  Cancel/thread-switch/model-switch discards the pending recording and
+  request, and transcription errors still send the voice note.
+- Read-aloud: per-message Read / Stop action and automatic reading of each
+  new reply after a sent message when enabled; Settings Voice card with
+  persisted `Read Alma's replies aloud` and `Read with the phone's voice`
+  toggles; Mac TTS through `POST /api/tts/generate` with sentence chunks,
+  lookahead, WAV clip playback and temporary-file cleanup; CoreSpeechKit
+  phone fallback and phone-first mode for `zh-CN` / `en-US`; `Couldn't Read
+  Aloud` alert when neither voice can read a reply; silent/no-output and
+  hidden-repeat filtering; stops when the app backgrounds, a recording
+  starts, a voice capsule plays, the thread changes, or Stop is tapped.
 - Images: backend-proxied remote image loading with a 500 MB LRU disk cache,
   external URL loading, inline image decoding, retry on transient failures,
   and a full-screen lightbox with pinch/double-tap zoom, pan and retry.
@@ -475,9 +626,12 @@ delivered (remote push through a relay or Mac is not implemented).
   context usage fetch + percentage/tokens, compact context action.
 - Thread actions in chat: rename, retry last response, delete chat.
 - Settings: connection summary and reconnect, appearance system/light/dark,
-  notifications permission/status/settings card, computers list with
-  active/switch/forget, add computer (QR/paste), version and E2E note,
-  general/pairing notice dismissal.
+  Chat card (Tool calls Automatic / Expanded / Folded, Fold thinking
+  Off / On, save failure notice), Voice card (Read Alma's replies aloud,
+  Read with the phone's voice, both persisted), notifications
+  permission/status/settings
+  card, computers list with active/switch/forget, add computer (QR/paste),
+  version and E2E note, general/pairing notice dismissal.
 - Notifications: one-time runtime permission prompt, local reply/failure
   notifications while the app process is alive and the thread is not
   foreground, plain-text preview, tap-to-open-thread routing, cancellation
@@ -485,10 +639,11 @@ delivered (remote push through a relay or Mac is not implemented).
 - Secure storage: Asset Store Kit for connect codes and per-Mac device
   identities, legacy preference migration, and preferences fallback when
   Asset Store is unavailable.
-- Navigation: pairing → thread list → chat; settings; hardware/system theme
-  changes; app state kept in `AppModel` across views; lightbox, full-screen
-  table viewer, in-app browser and Mermaid viewer close on system Back
-  (browser → table → Mermaid → lightbox overlay order).
+- Navigation: pairing → thread list → chat; settings; swipe right in a chat
+  to close it; hardware/system theme changes; app state kept in `AppModel`
+  across views; lightbox, full-screen table viewer, in-app browser and Mermaid
+  viewer close on system Back (browser → table → Mermaid → lightbox overlay
+  order).
 
 ## Not ported from ios-native yet
 
@@ -497,10 +652,11 @@ intentionally skipped and can be added later:
 
 - Agents / herdr coding-agent screens, prompts, file browser, workspace
   artifacts, remote terminal, and desktop/screen streaming (WebRTC / remote
-  desktop).
-- Speech features beyond voice messages: keyboard dictation / speech
-  recognition, voice-note transcription, and read-aloud / TTS of assistant
-  replies.
+  desktop); saved prompts (`/` menu, `{{blank}}`), GIF playback, full-screen
+  long-code viewer/virtualization, tree workspace layouts, bots/rooms/leads,
+  and upstream non-English localization (strings are English-only).
+- Speech features beyond voice messages, voice-note transcription and
+  read-aloud: keyboard dictation / live speech recognition and dictation UI.
 - Image annotation/editing before sending, link preview cards, and video/file
   download UI beyond the open-in-system-viewer card.
 - Remote push notifications when the app process is killed (the Mac/relay
@@ -511,15 +667,16 @@ intentionally skipped and can be added later:
 - Transport extras: E2E gzip frames, iOS link probes/tailnet/RTC upgrades,
   automatic LAN-vs-relay route selection (direct `http://` pairing links do
   work), background socket pause/resume timers, and cross-restart persistence
-  of message lists and outbox attachments (remote image bytes do have a disk
-  cache).
+  of outbox attachments (remote image bytes do have a disk cache; the thread
+  list, conversations and composer drafts are cached per Mac).
 - Full parity of iOS Markdown link cards and some advanced Markdown extras;
   chat auto-follows streaming output while the user stays near the bottom and
   pauses when scrolled away.
 - Verification gaps: E2E relay end-to-end against a live relay, real-camera
   QR scanning and camera capture, gallery/clipboard image success paths,
   physical-device signing/install, `403 device_revoked` handling, Asset Store
-  fallback, large-attachment/upload paths, and real-device microphone capture
+  fallback, large-attachment/upload paths, real-device microphone capture
   with audible voice playback (and the microphone permission denial, voice
-  `404` fallback and 120 s auto-stop paths) were not exercised on the
-  emulator.
+  `404` fallback and 120 s auto-stop paths), transcription through a real
+  cloud speech provider, a real Mac TTS voice, and the English phone-voice
+  fallback were not exercised on the emulator.

@@ -1,6 +1,7 @@
 import { AbilityConstant, Configuration, ConfigurationConstant, UIAbility, Want } from '@kit.AbilityKit';
 import { window } from '@kit.ArkUI';
 import { AppModel } from '../core/AppModel';
+import { ComposerDrafts } from '../core/ComposerDrafts';
 import { Store } from '../core/Store';
 
 export default class EntryAbility extends UIAbility {
@@ -69,6 +70,8 @@ export default class EntryAbility extends UIAbility {
   }
 
   onDestroy(): void {
+    ComposerDrafts.flush();
+    AppModel.shared().setForeground(false);
     AppModel.shared().removeListener('entry-ability');
   }
 

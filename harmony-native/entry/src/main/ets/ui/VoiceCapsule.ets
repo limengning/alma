@@ -1,5 +1,6 @@
 import { AppModel } from '../core/AppModel';
 import { VoiceNote, VoiceWaveform } from '../core/Models';
+import { VoiceOut } from '../core/VoiceOut';
 import { VoiceNotePlayer } from '../core/VoicePlayer';
 
 let nextVoiceCapsuleId: number = 1;
@@ -97,6 +98,7 @@ export struct VoiceCapsule {
       return;
     }
     const fraction = Math.min(1, Math.max(0, (index + 0.5) / count));
+    VoiceOut.shared().stop();
     this.player.seek(this.fullNote(), fraction, this.app.apiNow());
   }
 
@@ -133,6 +135,7 @@ export struct VoiceCapsule {
       .borderRadius(18)
       .backgroundColor(this.tint)
       .onClick(() => {
+        VoiceOut.shared().stop();
         this.player.toggle(this.fullNote(), this.app.apiNow());
       })
 

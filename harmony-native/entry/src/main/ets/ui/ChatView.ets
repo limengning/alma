@@ -1,8 +1,11 @@
 import { AppModel } from '../core/AppModel';
 import { Attachments, PickResult } from '../core/Attachments';
+import { ComposerDrafts } from '../core/ComposerDrafts';
 import { ChatMessage, MessageRole, ModelInfo, OutgoingFile, VoiceNote, Workspace } from '../core/Models';
 import { RowKeys } from '../core/ThreadLedger';
 import { ComposerFile, QueuedSend, ThreadModel } from '../core/ThreadModel';
+import { VoiceNoteFiles } from '../core/VoiceNotes';
+import { VoiceOut } from '../core/VoiceOut';
 import { VoiceNotePlayer } from '../core/VoicePlayer';
 import { VoiceRecorder } from '../core/VoiceRecorder';
 import { fileKind } from './FileCard';
@@ -45,12 +48,14 @@ export struct ChatView {
   @State renameText: string = '';
   @State clock: number = 0;
   @State voiceTick: number = 0;
+  @State swipeOffset: number = 0;
 
   private model: ThreadModel | null = null;
   private rowCache: Map<string, MessageRowState> = new Map<string, MessageRowState>();
   private lastModel: ThreadModel | null = null;
   private lastRefillToken: number = -1;
   private lastEditId: string | null = null;
+  private lastDraftKey: string | null = null;
   private initialScrolled: boolean = false;
   private followBottom: boolean = true;
   private followTimer: number = -1;
@@ -61,6 +66,13 @@ export struct ChatView {
   private recListener: () => void = () => {};
   private lastRecErrorSerial: number = 0;
   private finishingVoice: boolean = false;
+  private transcribingVoice: boolean = false;
+  private pendingVoicePath: string = '';
+  private voiceRun: number = 0;
+  private voiceOutListener: () => void = () => {};
+  private autoReadTimer: number = -1;
+  private autoReadKey: string = '';
+  private lastModelThreadId: string = '';
 
   aboutToAppear(): void {
     this.listener = () => {
@@ -73,15 +85,30 @@ export struct ChatView {
       this.onRecorderUpdate();
     };
     this.rec().addListener('chat-view-recorder', this.recListener);
+    this.voiceOutListener = () => {
+      this.checkVoiceFailure();
+    };
+    VoiceOut.shared().addListener('chat-view-voice', this.voiceOutListener);
     this.sync();
   }
 
   aboutToDisappear(): void {
     this.app.removeListener('chat-view');
     this.rec().removeListener('chat-view-recorder');
+    VoiceOut.shared().removeListener('chat-view-voice');
+    ComposerDrafts.flush();
+    this.voiceRun++;
     this.finishingVoice = false;
+    this.cancelTranscription();
+    this.stopAutoReadTimer();
     this.rec().cancel();
     this.player().stop();
+    const m = this.model;
+    if (m !== null) {
+      VoiceOut.shared().leave(m.threadId);
+    } else {
+      VoiceOut.shared().stop();
+    }
     this.stopRetryTimer();
     this.stopFollowTimer();
   }
@@ -107,15 +134,81 @@ export struct ChatView {
     }
   }
 
+  private checkVoiceFailure(): void {
+    const why = VoiceOut.shared().failure;
+    if (why === null || why.length === 0) {
+      return;
+    }
+    VoiceOut.shared().dismissFailure();
+    this.alert(VoiceOut.failureTitle, why);
+  }
+
+  private stopAutoReadTimer(): void {
+    if (this.autoReadTimer >= 0) {
+      clearTimeout(this.autoReadTimer);
+      this.autoReadTimer = -1;
+    }
+    this.autoReadKey = '';
+  }
+
+  private cancelTranscription(): void {
+    if (!this.transcribingVoice && this.pendingVoicePath.length === 0) {
+      return;
+    }
+    this.voiceRun++;
+    this.transcribingVoice = false;
+    const path = this.pendingVoicePath;
+    this.pendingVoicePath = '';
+    VoiceNoteFiles.remove(path);
+    this.voiceTick = this.voiceTick + 1;
+  }
+
   private stopVoiceForSwitch(): void {
+    this.voiceRun++;
     this.finishingVoice = false;
+    this.cancelTranscription();
     this.rec().cancel();
     this.player().stop();
+    this.stopAutoReadTimer();
+    VoiceOut.shared().stop();
   }
 
   private p(): Palette {
     const dark = this.tick >= 0 ? this.app.darkTheme() : false;
     return Theme.palette(dark);
+  }
+
+  private foldingTools(): string {
+    return this.tick >= 0 ? this.app.settings.toolCardDefaultExpand : 'auto';
+  }
+
+  private foldsThinking(): boolean {
+    return this.tick >= 0 ? this.app.settings.autoCollapseReasoning : false;
+  }
+
+  private onSwipeStart(): void {
+    this.swipeOffset = 0;
+  }
+
+  private onSwipeUpdate(event: GestureEvent): void {
+    if (this.sheet.length > 0) {
+      return;
+    }
+    const dx = event.offsetX > 0 ? event.offsetX : 0;
+    this.swipeOffset = dx > 96 ? 96 : dx;
+  }
+
+  private onSwipeEnd(): void {
+    const passed = this.swipeOffset >= 72;
+    this.swipeOffset = 0;
+    if (passed && this.sheet.length === 0) {
+      const m = this.model;
+      this.stopVoiceForSwitch();
+      if (m !== null) {
+        VoiceOut.shared().leave(m.threadId);
+      }
+      this.app.closeThread();
+    }
   }
 
   private ticked(): boolean {
@@ -163,16 +256,60 @@ export struct ChatView {
     return n === null ? '' : n;
   }
 
+  private draftKeyFor(m: ThreadModel | null): string | null {
+    if (m === null) {
+      return null;
+    }
+    return m.draftId === null || m.thread !== null ? m.threadId : null;
+  }
+
+  private persistDraft(m: ThreadModel | null): void {
+    if (m === null || m.editing !== null) {
+      return;
+    }
+    const key = this.draftKeyFor(m);
+    if (key === null) {
+      return;
+    }
+    ComposerDrafts.save(key, this.draft, m.mac);
+  }
+
+  private restoreDraft(m: ThreadModel | null): void {
+    const key = this.draftKeyFor(m);
+    if (m === null || key === null) {
+      this.draft = '';
+      this.attachments = [];
+      return;
+    }
+    const saved = ComposerDrafts.load(key, m.mac);
+    this.draft = saved !== null ? saved : '';
+    this.attachments = [];
+  }
+
+  private clearSavedDraft(m: ThreadModel | null, editing: boolean): void {
+    if (editing) {
+      return;
+    }
+    const key = this.draftKeyFor(m);
+    if (m !== null && key !== null) {
+      ComposerDrafts.clearThread(key, m.mac);
+    }
+  }
+
   private sync(): void {
     const m = this.app.currentThreadModel();
     this.model = m;
     this.syncRetryTimer(m);
     if (m === null) {
       if (this.lastModel !== null) {
+        const old = this.lastModel;
         this.stopVoiceForSwitch();
+        VoiceOut.shared().leave(old.threadId);
       }
       this.rowCache.clear();
       this.lastModel = null;
+      this.lastModelThreadId = '';
+      this.lastDraftKey = null;
       if (this.rows.length > 0) {
         this.rows = [];
       }
@@ -180,11 +317,14 @@ export struct ChatView {
     }
     if (m !== this.lastModel) {
       if (this.lastModel !== null) {
+        const old = this.lastModel;
         this.stopVoiceForSwitch();
+        VoiceOut.shared().leave(old.threadId);
       }
       this.rowCache.clear();
       this.rows = [];
       this.lastModel = m;
+      this.lastModelThreadId = m.threadId;
       this.initialScrolled = false;
       this.followBottom = true;
       this.stopFollowTimer();
@@ -193,9 +333,18 @@ export struct ChatView {
       this.attachMenu = false;
       this.lastRefillToken = -1;
       this.lastEditId = null;
+      this.lastDraftKey = null;
       this.sheet = '';
       this.lastUsageAt = 0;
       this.usageTag = '';
+      this.restoreDraft(m);
+    }
+    if (m.threadId !== this.lastModelThreadId) {
+      if (this.lastModelThreadId.length > 0) {
+        VoiceOut.shared().renameThread(this.lastModelThreadId, m.threadId);
+      }
+      this.lastModelThreadId = m.threadId;
+      this.stopAutoReadTimer();
     }
     const dark = this.app.darkTheme();
     const keyed = RowKeys.keyed(m.messages);
@@ -262,6 +411,7 @@ export struct ChatView {
       this.draft = m.refill.text;
       this.attachments = m.refill.files.slice();
       m.refill = null;
+      this.persistDraft(m);
     }
     if (m.editing !== null) {
       if (m.editing.id !== this.lastEditId) {
@@ -272,10 +422,18 @@ export struct ChatView {
           this.stopVoiceForSwitch();
         }
       }
-    } else {
+    } else if (this.lastEditId !== null) {
       this.lastEditId = null;
+      this.restoreDraft(m);
     }
-    if (!this.initialScrolled && m.loaded && next.length > 0) {
+    const draftKey = this.draftKeyFor(m);
+    if (draftKey !== this.lastDraftKey) {
+      this.lastDraftKey = draftKey;
+      if (draftKey !== null) {
+        this.persistDraft(m);
+      }
+    }
+    if (!this.initialScrolled && next.length > 0) {
       this.initialScrolled = true;
       this.followBottom = true;
       setTimeout(() => {
@@ -284,7 +442,35 @@ export struct ChatView {
     } else if (this.initialScrolled && contentChanged && this.followBottom) {
       this.scheduleFollow();
     }
+    this.syncAutoRead(m);
     this.maybeFetchUsage(m);
+  }
+
+  private syncAutoRead(m: ThreadModel): void {
+    if (m.isGenerating || !this.app.foreground || !VoiceOut.shared().isAwaitingReply(m.threadId)) {
+      this.stopAutoReadTimer();
+      return;
+    }
+    const lastId = m.messages.length > 0 ? m.messages[m.messages.length - 1].id : '';
+    const key = m.threadId + '|' + lastId + '|' + String(m.turnEndTick);
+    if (key === this.autoReadKey && this.autoReadTimer >= 0) {
+      return;
+    }
+    if (this.autoReadTimer >= 0) {
+      clearTimeout(this.autoReadTimer);
+      this.autoReadTimer = -1;
+    }
+    this.autoReadKey = key;
+    this.autoReadTimer = setTimeout(() => {
+      this.autoReadTimer = -1;
+      if (this.model !== m || !this.hasModel() || m.isGenerating || !this.app.foreground) {
+        return;
+      }
+      if (!VoiceOut.shared().isAwaitingReply(m.threadId)) {
+        return;
+      }
+      VoiceOut.shared().turnEnded(m.threadId, m.messages, this.app.apiNow());
+    }, 400);
   }
 
   private scheduleFollow(): void {
@@ -830,6 +1016,7 @@ export struct ChatView {
     for (const f of this.attachments) {
       files.push(new OutgoingFile(f.mediaType, f.dataURL, f.filename));
     }
+    const wasEditing = m.editing !== null;
     if (queue) {
       if (m.isGenerating) {
         m.enqueue(text, files);
@@ -837,6 +1024,7 @@ export struct ChatView {
         this.attachments = [];
         this.attachMenu = false;
         this.sheet = '';
+        this.clearSavedDraft(m, wasEditing);
       }
       return;
     }
@@ -845,6 +1033,8 @@ export struct ChatView {
     this.attachments = [];
     this.attachMenu = false;
     this.followBottom = true;
+    this.clearSavedDraft(m, wasEditing);
+    VoiceOut.shared().expectReply(m.threadId, m.messages);
     m.send(text, files, 0, reply, null).catch((e: Error) => {
     });
     setTimeout(() => {
@@ -857,7 +1047,7 @@ export struct ChatView {
   }
 
   private recordingVisible(): boolean {
-    if (this.finishingVoice) {
+    if (this.finishingVoice || this.transcribingVoice) {
       return true;
     }
     return this.recPhase() !== 'idle';
@@ -877,7 +1067,7 @@ export struct ChatView {
   }
 
   private canRecord(): boolean {
-    if (!this.hasModel()) {
+    if (!this.hasModel() || this.finishingVoice || this.transcribingVoice) {
       return false;
     }
     const m = this.model;
@@ -888,7 +1078,7 @@ export struct ChatView {
   }
 
   private startRecording(): void {
-    if (!this.canRecord() || this.finishingVoice) {
+    if (!this.canRecord()) {
       return;
     }
     if (this.attachments.length > 0 && !this.supportsAttachments()) {
@@ -897,14 +1087,25 @@ export struct ChatView {
     }
     this.attachMenu = false;
     this.sheet = '';
+    VoiceOut.shared().stop();
     this.player().stop();
     this.rec().start().then((_started: boolean) => {
     }).catch((e: Error) => {
     });
   }
 
+  private discardNote(note: VoiceNote | null): void {
+    if (note === null) {
+      return;
+    }
+    const path = note.localFile();
+    if (path !== null) {
+      VoiceNoteFiles.remove(path);
+    }
+  }
+
   private async finishVoice(auto: boolean): Promise<void> {
-    if (this.finishingVoice) {
+    if (this.finishingVoice || this.transcribingVoice) {
       return;
     }
     const r = this.rec();
@@ -917,6 +1118,7 @@ export struct ChatView {
       return;
     }
     this.finishingVoice = true;
+    const run = ++this.voiceRun;
     const target = this.model;
     let note: VoiceNote | null = null;
     try {
@@ -924,20 +1126,62 @@ export struct ChatView {
     } catch (e) {
       note = null;
     }
+    if (run !== this.voiceRun) {
+      this.discardNote(note);
+      return;
+    }
     this.finishingVoice = false;
     this.voiceTick = this.voiceTick + 1;
     if (note === null) {
       return;
     }
     const m = this.model;
+    const path = note.localFile();
     if (m === null || target === null || m !== target || !this.hasModel()) {
+      this.discardNote(note);
       return;
     }
-    const text = this.draft.trim();
     if (this.attachments.length > 0 && !this.supportsAttachments()) {
+      this.discardNote(note);
       this.alert('Vision not available', 'This model can’t read images or files. Pick a vision model first.');
       return;
     }
+    const typed = this.draft.trim();
+    let transcript = '';
+    if (path !== null && path.length > 0) {
+      const data = VoiceNoteFiles.read(path);
+      const api = this.app.apiNow();
+      if (data !== null && data.length > 0 && api !== null) {
+        this.transcribingVoice = true;
+        this.pendingVoicePath = path;
+        this.voiceTick = this.voiceTick + 1;
+        try {
+          const result = await api.transcribeSpeech(data, note.mediaType);
+          if (run === this.voiceRun) {
+            transcript = result.text.trim();
+          }
+        } catch (e) {
+          transcript = '';
+        }
+        if (run !== this.voiceRun) {
+          return;
+        }
+        this.transcribingVoice = false;
+        this.pendingVoicePath = '';
+        this.voiceTick = this.voiceTick + 1;
+      }
+    }
+    const current = this.model;
+    if (current === null || current !== target || current !== m || !this.hasModel()) {
+      this.discardNote(note);
+      return;
+    }
+    if (this.attachments.length > 0 && !this.supportsAttachments()) {
+      this.discardNote(note);
+      this.alert('Vision not available', 'This model can’t read images or files. Pick a vision model first.');
+      return;
+    }
+    const text = typed.length === 0 ? transcript : (transcript.length === 0 ? typed : typed + ' ' + transcript);
     const files: OutgoingFile[] = [];
     for (const f of this.attachments) {
       files.push(new OutgoingFile(f.mediaType, f.dataURL, f.filename));
@@ -947,6 +1191,8 @@ export struct ChatView {
     this.attachments = [];
     this.attachMenu = false;
     this.followBottom = true;
+    this.clearSavedDraft(m, false);
+    VoiceOut.shared().expectReply(m.threadId, m.messages);
     m.send(text, files, 0, reply, note).catch((e: Error) => {
     });
     setTimeout(() => {
@@ -955,9 +1201,14 @@ export struct ChatView {
   }
 
   private cancelRecording(): void {
+    if (this.transcribingVoice) {
+      this.cancelTranscription();
+      return;
+    }
     if (this.finishingVoice || this.rec().phase === 'finishing') {
       return;
     }
+    this.voiceRun++;
     this.rec().cancel();
   }
 
@@ -1016,7 +1267,11 @@ export struct ChatView {
             .height(38)
             .padding(0)
             .onClick(() => {
+              const m = this.model;
               this.stopVoiceForSwitch();
+              if (m !== null) {
+                VoiceOut.shared().leave(m.threadId);
+              }
               this.app.closeThread();
             })
           Column() {
@@ -1129,7 +1384,7 @@ export struct ChatView {
           .width('100%')
           .layoutWeight(1)
           .justifyContent(FlexAlign.Center)
-        } else if (!this.m().loaded && this.m().loadError === null) {
+        } else if (!this.m().loaded && this.m().loadError === null && this.rows.length === 0) {
           Column() {
             LoadingProgress()
               .width(28)
@@ -1143,7 +1398,7 @@ export struct ChatView {
           .width('100%')
           .layoutWeight(1)
           .justifyContent(FlexAlign.Center)
-        } else if (!this.m().loaded && this.m().loadError !== null) {
+        } else if (!this.m().loaded && this.m().loadError !== null && this.rows.length === 0) {
           Column() {
             Text('Couldn’t load this chat')
               .fontSize(16)
@@ -1210,7 +1465,12 @@ export struct ChatView {
             }
             ForEach(this.rows, (row: MessageRowState) => {
               ListItem() {
-                MessageRow({ state: row, model: this.model })
+                MessageRow({
+                  state: row,
+                  model: this.model,
+                  foldingTools: this.foldingTools(),
+                  foldsThinking: this.foldsThinking()
+                })
               }
             }, (row: MessageRowState) => row.key)
             if (this.m().compaction === 'running') {
@@ -1591,7 +1851,32 @@ export struct ChatView {
               .padding({ left: 4, right: 4 })
             }
             if (this.recordingVisible()) {
-              if (this.recPhase() === 'requesting' || this.recPhase() === 'starting') {
+              if (this.transcribingVoice) {
+                Row({ space: 8 }) {
+                  LoadingProgress()
+                    .width(16)
+                    .height(16)
+                    .color(this.p().mutedForeground)
+                  Text('Transcribing…')
+                    .fontSize(13)
+                    .fontColor(this.p().mutedForeground)
+                    .layoutWeight(1)
+                    .maxLines(1)
+                  Button('Cancel')
+                    .fontSize(12)
+                    .fontColor(this.p().foreground)
+                    .backgroundColor(this.p().secondary)
+                    .height(32)
+                    .borderRadius(16)
+                    .padding({ left: 10, right: 10 })
+                    .onClick(() => {
+                      this.cancelRecording();
+                    })
+                }
+                .width('100%')
+                .height(40)
+                .alignItems(VerticalAlign.Center)
+              } else if (this.recPhase() === 'requesting' || this.recPhase() === 'starting') {
                 Row({ space: 8 }) {
                   LoadingProgress()
                     .width(16)
@@ -1708,6 +1993,7 @@ export struct ChatView {
                   .constraintSize({ minHeight: 40, maxHeight: 120 })
                   .onChange((value: string) => {
                     this.draft = value;
+                    this.persistDraft(this.model);
                   })
                 if (this.canRecord()) {
                   Button('Mic')
@@ -1788,6 +2074,7 @@ export struct ChatView {
       .width('100%')
       .height('100%')
       .backgroundColor(this.p().background)
+      .translate({ x: this.swipeOffset })
 
       if (this.sheet.length > 0) {
         Column()
@@ -2063,5 +2350,20 @@ export struct ChatView {
     .width('100%')
     .height('100%')
     .backgroundColor(this.p().background)
+    .gesture(
+      PanGesture({ fingers: 1, direction: PanDirection.Right, distance: 12 })
+        .onActionStart(() => {
+          this.onSwipeStart();
+        })
+        .onActionUpdate((event: GestureEvent) => {
+          this.onSwipeUpdate(event);
+        })
+        .onActionEnd(() => {
+          this.onSwipeEnd();
+        })
+        .onActionCancel(() => {
+          this.swipeOffset = 0;
+        })
+    )
   }
 }

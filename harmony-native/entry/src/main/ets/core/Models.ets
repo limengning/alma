@@ -1159,6 +1159,7 @@ export class ChatThread {
   isHidden: boolean = false;
   botDmId: string | null = null;
   gtdStatus: string = 'inbox';
+  archivedFrom: string | null = null;
   labelIds: string[] = [];
   isFavoritePinned: boolean = false;
   favoritePinnedOrder: number = 0;
@@ -1199,6 +1200,7 @@ export class ChatThread {
     c.isHidden = this.isHidden;
     c.botDmId = this.botDmId;
     c.gtdStatus = this.gtdStatus;
+    c.archivedFrom = this.archivedFrom;
     c.labelIds = this.labelIds.slice();
     c.isFavoritePinned = this.isFavoritePinned;
     c.favoritePinnedOrder = this.favoritePinnedOrder;
@@ -1264,6 +1266,8 @@ export class ChatThread {
     }
     const status = meta === null ? null : meta.str('gtdStatus');
     t.gtdStatus = status === null || status.length === 0 ? 'inbox' : status;
+    const from = meta === null ? null : meta.str('archivedFrom');
+    t.archivedFrom = from === null || from.length === 0 ? null : from;
     const labels = meta === null ? null : meta.arr('labelIds');
     if (labels !== null) {
       for (const s of labels) {
