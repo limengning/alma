@@ -103,6 +103,10 @@ struct Index {
       this.app.closeSettings();
       return true;
     }
+    if (this.app.archivedOpen) {
+      this.app.closeArchived();
+      return true;
+    }
     if (this.app.openThreadId !== null) {
       this.app.closeThread();
       return true;

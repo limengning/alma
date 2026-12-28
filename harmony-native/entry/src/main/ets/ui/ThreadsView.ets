@@ -23,6 +23,7 @@ export struct ThreadsView {
   aboutToAppear(): void {
     this.listener = () => {
       this.tick = this.app.tick;
+      this.showArchived = this.app.archivedOpen;
       if (this.menuId !== null && this.menuThread() === null) {
         this.menuId = null;
       }
@@ -105,12 +106,14 @@ export struct ThreadsView {
 
   private openArchived(): void {
     this.showArchived = true;
+    this.app.archivedOpen = true;
     this.query = '';
     this.closeMenu();
   }
 
   private leaveArchived(): void {
     this.showArchived = false;
+    this.app.archivedOpen = false;
     this.query = '';
     this.closeMenu();
   }

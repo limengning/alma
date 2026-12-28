@@ -80,6 +80,7 @@ export class AppModel implements ThreadHost {
 
   openThreadId: string | null = null;
   settingsOpen: boolean = false;
+  archivedOpen: boolean = false;
   pairingNotice: string | null = null;
   generalNotice: string | null = null;
   systemDark: boolean = false;
@@ -423,6 +424,7 @@ export class AppModel implements ThreadHost {
     this.heldActivity = new Map<string, number>();
     this.openThreadId = null;
     this.settingsOpen = false;
+    this.archivedOpen = false;
     this.threadsFetchSeq++;
     this.settingsFetchSeq++;
     this.workspacesFetchSeq++;
@@ -922,6 +924,7 @@ export class AppModel implements ThreadHost {
     }
     this.pendingThreadId = id;
     this.settingsOpen = false;
+    this.archivedOpen = false;
     this.lookupPendingThread(false);
     this.notify();
   }
@@ -1028,6 +1031,16 @@ export class AppModel implements ThreadHost {
 
   closeSettings(): void {
     this.settingsOpen = false;
+    this.notify();
+  }
+
+  openArchived(): void {
+    this.archivedOpen = true;
+    this.notify();
+  }
+
+  closeArchived(): void {
+    this.archivedOpen = false;
     this.notify();
   }
 

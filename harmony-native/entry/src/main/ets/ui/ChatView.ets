@@ -1008,6 +1008,7 @@ export struct ChatView {
     if (text.length === 0 && this.attachments.length === 0) {
       return;
     }
+    this.getUIContext().getFocusController().clearFocus();
     if (this.attachments.length > 0 && !this.supportsAttachments()) {
       this.alert('Vision not available', 'This model can’t read images or files. Pick a vision model first.');
       return;
