@@ -238,8 +238,12 @@ export struct AgentPaneView {
       this.lastAppendTick = chat.appendTick;
       if (chat.phase === 'ready' && chat.items.length > 0 && (first || this.followBottom)) {
         setTimeout(() => {
-          if (first || this.followBottom) {
-            this.scroller.scrollEdge(Edge.Bottom);
+          try {
+            if (first || this.followBottom) {
+              this.scroller.scrollEdge(Edge.Bottom);
+            }
+          } catch (e) {
+            // The list isn't mounted (the dock is up); nothing to follow.
           }
         }, 60);
       }
@@ -431,7 +435,10 @@ export struct AgentPaneView {
     }
     const target = rows[this.findIndex];
     this.followBottom = false;
-    this.scroller.scrollToIndex(target, false, ScrollAlign.CENTER);
+    try {
+      this.scroller.scrollToIndex(target, false, ScrollAlign.CENTER);
+    } catch (e) {
+    }
   }
 
   private findStep(d: number): void {
@@ -592,11 +599,18 @@ export struct AgentPaneView {
   }
 
   private jumpTo(row: number, smooth: boolean, align: ScrollAlign): void {
-    this.scroller.scrollToIndex(row, smooth, align);
+    try {
+      this.scroller.scrollToIndex(row, smooth, align);
+    } catch (e) {
+      return;
+    }
     // Again, where the row really is once what came with it measured.
     setTimeout(() => {
-      if (!this.listScrolling) {
-        this.scroller.scrollToIndex(row, false, align);
+      try {
+        if (!this.listScrolling) {
+          this.scroller.scrollToIndex(row, false, align);
+        }
+      } catch (e) {
       }
     }, 350);
   }
@@ -660,7 +674,10 @@ export struct AgentPaneView {
         this.draft = '';
         this.followBottom = true;
         setTimeout(() => {
-          this.scroller.scrollEdge(Edge.Bottom);
+          try {
+            this.scroller.scrollEdge(Edge.Bottom);
+          } catch (e) {
+          }
         }, 80);
       }
       this.tick = this.app.tick;

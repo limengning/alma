@@ -13,7 +13,7 @@ class FileRow {
 @Component
 export struct AgentDockView {
   @Prop paneId: string = '';
-  @Prop mode: string = 'files';
+  @Prop @Watch('onModeChanged') mode: string = 'files';
   private app: AppModel = AppModel.shared();
   @State tick: number = 0;
   @State dir: string = '';
@@ -30,6 +30,10 @@ export struct AgentDockView {
 
   aboutToAppear(): void {
     this.tick = this.app.tick;
+    this.load();
+  }
+
+  onModeChanged(): void {
     this.load();
   }
 
