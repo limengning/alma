@@ -1177,6 +1177,37 @@ export class ChatThread {
     return this.gtdStatus === 'archived';
   }
 
+  scheduledSend(): ScheduledSend | null {
+    const meta = this.raw.get('metadata');
+    const value = meta === null ? null : meta.get('scheduledSend');
+    if (value === null || !value.isObj()) {
+      return null;
+    }
+    const text = value.str('text') ?? '';
+    const at = value.num('at');
+    if (text.trim().length === 0 || at === null || !isFinite(at)) {
+      return null;
+    }
+    return new ScheduledSend(text, at);
+  }
+
+  patchedScheduledSend(send: ScheduledSend | null): J {
+    const top = this.raw.isObj() ? this.raw.clone() : J.vObj(new Map<string, J>());
+    const metaRaw = top.get('metadata');
+    const meta = metaRaw !== null && metaRaw.isObj() ? metaRaw.clone() : J.vObj(new Map<string, J>());
+    if (send === null) {
+      meta.set('scheduledSend', J.vNull());
+    } else {
+      const value = new Map<string, J>();
+      value.set('text', J.vStr(send.text));
+      value.set('at', J.vNum(send.at));
+      value.set('createdAt', J.vNum(Date.now()));
+      meta.set('scheduledSend', J.vObj(value));
+    }
+    top.set('metadata', meta);
+    return top;
+  }
+
   clone(): ChatThread {
     const c = new ChatThread();
     c.id = this.id;
@@ -1195,7 +1226,7 @@ export class ChatThread {
     c.activePath = this.activePath.slice();
     c.createdAt = this.createdAt;
     c.updatedAt = this.updatedAt;
-    c.raw = this.raw;
+    c.raw = this.raw.clone();
     c.isBackgroundRun = this.isBackgroundRun;
     c.isHidden = this.isHidden;
     c.botDmId = this.botDmId;
@@ -1308,6 +1339,42 @@ export class ChatThread {
   private static isoOrNow(s: string | null): number {
     const v = parseIsoOr(s);
     return isNaN(v) ? Date.now() : v;
+  }
+}
+
+export class ScheduledSend {
+  text: string = '';
+  at: number = 0;
+
+  constructor(text: string, at: number) {
+    this.text = text;
+    this.at = at;
+  }
+
+  static whenText(at: number): string {
+    const date = new Date(at);
+    const now = new Date();
+    const months: string[] = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    let hour = date.getHours();
+    const minute = ('0' + String(date.getMinutes())).slice(-2);
+    const suffix = hour >= 12 ? 'PM' : 'AM';
+    if (hour === 0) {
+      hour = 12;
+    } else if (hour > 12) {
+      hour -= 12;
+    }
+    const time = String(hour) + ':' + minute + ' ' + suffix;
+    const sameDay = date.getFullYear() === now.getFullYear() &&
+      date.getMonth() === now.getMonth() && date.getDate() === now.getDate();
+    if (sameDay) {
+      return time;
+    }
+    return months[date.getMonth()] + ' ' + String(date.getDate()) + ', ' + time;
+  }
+
+  when(): string {
+    return ScheduledSend.whenText(this.at);
   }
 }
 

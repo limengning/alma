@@ -12,6 +12,7 @@ import {
   ModelInfo,
   OutgoingFile,
   ReplyTo,
+  ScheduledSend,
   VoiceNote
 } from './Models';
 import { ThreadLedger } from './ThreadLedger';
@@ -318,6 +319,16 @@ export class ThreadModel {
     if (this.thread !== null) {
       this.thread.workspaceId = id;
     }
+    this.notify();
+  }
+
+  applyScheduledSend(send: ScheduledSend | null): void {
+    if (this.thread === null) {
+      return;
+    }
+    const next = this.thread.clone();
+    next.raw = next.patchedScheduledSend(send);
+    this.thread = next;
     this.notify();
   }
 

@@ -8,6 +8,7 @@ import { MacScope, SendOutbox } from './Support';
 import { AlmaAPI, AppSettings, ContextUsage } from './AlmaAPI';
 import { ActivityFolding, FoldChange } from './ActivityFolding';
 import { ComposerDrafts } from './ComposerDrafts';
+import { HandoffSocket, PendingApproval, PendingQuestion, QuestionAnswer } from './Handoff';
 import { ChatMessage, ChatThread, MessageRole, ModelInfo, ThreadLabel, Workspace, collapseWhitespace } from './Models';
 import { LocalNotify } from './LocalNotify';
 import { ThreadCache } from './ThreadCache';
@@ -94,6 +95,8 @@ export class AppModel implements ThreadHost {
   browserUrl: string | null = null;
   foreground: boolean = true;
   notificationsEnabled: boolean | null = null;
+  pendingQuestions: PendingQuestion[] = [];
+  pendingApprovals: PendingApproval[] = [];
   private pendingThreadId: string | null = null;
 
   private threadModels: Map<string, ThreadModel> = new Map<string, ThreadModel>();
@@ -121,6 +124,8 @@ export class AppModel implements ThreadHost {
   private bootstrapRetryTimer: number = -1;
   private bootstrapRetryDelay: number = 2;
   private offlineTimer: number = -1;
+  private questionSocket: HandoffSocket | null = null;
+  private approvalSocket: HandoffSocket | null = null;
 
   private constructor() {
     this.init();
@@ -527,6 +532,16 @@ export class AppModel implements ThreadHost {
     this.api = null;
     this.cancelBootstrapRetry();
     this.cancelOfflineTimer();
+    if (this.questionSocket !== null) {
+      this.questionSocket.stop();
+      this.questionSocket = null;
+    }
+    if (this.approvalSocket !== null) {
+      this.approvalSocket.stop();
+      this.approvalSocket = null;
+    }
+    this.pendingQuestions = [];
+    this.pendingApprovals = [];
     this.generatingIdsCurrent = false;
     if (sock !== null) {
       sock.removeListener('app');
@@ -559,11 +574,23 @@ export class AppModel implements ThreadHost {
     this.api = api;
     this.socket = s;
     this.status = new ConnectionStatus('connecting', '');
+    const questions = new HandoffSocket(b, '/ws/handoff/user-questions');
+    const approvals = new HandoffSocket(b, '/ws/handoff/tool-approvals');
+    this.questionSocket = questions;
+    this.approvalSocket = approvals;
+    questions.setListener((kind: string, request: J | null, requestId: string) => {
+      this.handleHandoffEvent(true, kind, request, requestId, api);
+    });
+    approvals.setListener((kind: string, request: J | null, requestId: string) => {
+      this.handleHandoffEvent(false, kind, request, requestId, api);
+    });
     this.cancelOfflineTimer();
     s.addListener('app', (e: ThreadEvent) => {
       this.handle(e);
     });
     s.start();
+    questions.start();
+    approvals.start();
     if (!this.threadsLoaded && this.threads.length === 0) {
       const cached = new ThreadCache(pairingId).list();
       if (cached !== null) {
@@ -620,6 +647,7 @@ export class AppModel implements ThreadHost {
       this.learnMacName(api);
       this.refreshContextUsage();
       this.notify();
+      this.refreshPendingHandoff();
       this.refreshNotificationStatus().catch((e: Error) => {
       });
       this.askForNotificationsOnce();
@@ -704,6 +732,102 @@ export class AppModel implements ThreadHost {
       clearTimeout(this.offlineTimer);
       this.offlineTimer = -1;
     }
+  }
+
+  private refreshPendingHandoff(): void {
+    const api = this.api;
+    if (api === null) {
+      return;
+    }
+    api.pendingQuestions().then((questions: PendingQuestion[]) => {
+      if (this.api !== api) {
+        return;
+      }
+      this.pendingQuestions = questions;
+      this.notify();
+    }).catch((e: Error) => {
+    });
+    api.pendingApprovals().then((approvals: PendingApproval[]) => {
+      if (this.api !== api) {
+        return;
+      }
+      this.pendingApprovals = approvals;
+      this.notify();
+    }).catch((e: Error) => {
+    });
+  }
+
+  private handleHandoffEvent(
+    questions: boolean,
+    kind: string,
+    request: J | null,
+    requestId: string,
+    api: AlmaAPI
+  ): void {
+    if (this.api !== api) {
+      return;
+    }
+    if (kind === 'connected') {
+      this.refreshPendingHandoff();
+      return;
+    }
+    if (kind === 'resolved') {
+      if (questions) {
+        this.pendingQuestions = this.pendingQuestions.filter((q: PendingQuestion): boolean => q.requestId !== requestId);
+      } else {
+        this.pendingApprovals = this.pendingApprovals.filter((a: PendingApproval): boolean => a.requestId !== requestId);
+      }
+      this.notify();
+      return;
+    }
+    if (kind !== 'show' || request === null) {
+      return;
+    }
+    if (questions) {
+      const parsed = PendingQuestion.parse(request);
+      if (parsed !== null) {
+        this.pendingQuestions = this.pendingQuestions.filter((q: PendingQuestion): boolean => q.requestId !== parsed.requestId);
+        this.pendingQuestions.push(parsed);
+      }
+    } else {
+      const parsed = PendingApproval.parse(request);
+      if (parsed !== null) {
+        this.pendingApprovals = this.pendingApprovals.filter((a: PendingApproval): boolean => a.requestId !== parsed.requestId);
+        this.pendingApprovals.push(parsed);
+      }
+    }
+    this.notify();
+  }
+
+  async answerQuestion(requestId: string, action: string, answers: QuestionAnswer[] | null): Promise<boolean> {
+    const api = this.api;
+    if (api === null) {
+      return false;
+    }
+    const ok = await api.respondQuestion(requestId, action, answers);
+    if (ok && this.api === api) {
+      this.pendingQuestions = this.pendingQuestions.filter((q: PendingQuestion): boolean => q.requestId !== requestId);
+      this.notify();
+    }
+    return ok;
+  }
+
+  async answerApproval(requestId: string, action: string): Promise<boolean> {
+    const api = this.api;
+    if (api === null) {
+      return false;
+    }
+    const ok = await api.respondApproval(requestId, action);
+    if (ok && this.api === api) {
+      this.pendingApprovals = this.pendingApprovals.filter((a: PendingApproval): boolean => a.requestId !== requestId);
+      this.notify();
+    }
+    return ok;
+  }
+
+  async approveAllTools(): Promise<boolean> {
+    const api = this.api;
+    return api === null ? false : await api.autoApproveAllTools();
   }
 
   resume(): void {
@@ -1628,6 +1752,54 @@ export class AppModel implements ThreadHost {
       fields.set('skipUpdatedAt', J.vBool(true));
       await api.updateThread(id, J.vObj(fields));
     } catch (e) {
+    }
+  }
+
+  async setScheduledSend(id: string, text: string | null, atMs: number = Date.now()): Promise<boolean> {
+    const api = this.api;
+    if (api === null || id.startsWith('draft-')) {
+      return false;
+    }
+    const model = this.threadModels.get(id);
+    const before = model !== undefined && model.thread !== null ? model.thread.scheduledSend() : null;
+    let listedBefore: ScheduledSend | null = null;
+    for (const t of this.threads) {
+      if (t.id === id) {
+        listedBefore = t.scheduledSend();
+        const next = t.clone();
+        next.raw = next.patchedScheduledSend(text === null ? null : new ScheduledSend(text, atMs));
+        const at = this.threads.indexOf(t);
+        this.threads[at] = next;
+      }
+    }
+    if (model !== undefined) {
+      model.applyScheduledSend(text === null ? null : new ScheduledSend(text, atMs));
+    }
+    this.notify();
+    try {
+      if (text === null) {
+        await api.cancelScheduledSend(id);
+      } else {
+        await api.setScheduledSend(id, text, atMs);
+      }
+      return true;
+    } catch (e) {
+      if (this.api === api) {
+        for (const t of this.threads) {
+          if (t.id === id) {
+            const next = t.clone();
+            next.raw = next.patchedScheduledSend(listedBefore);
+            const at = this.threads.indexOf(t);
+            this.threads[at] = next;
+          }
+        }
+        if (model !== undefined) {
+          model.applyScheduledSend(before);
+          model.report(errorMessage(e));
+        }
+        this.notify();
+      }
+      return false;
     }
   }
 

@@ -3,6 +3,7 @@ import { util } from '@kit.ArkTS';
 import { copyBytes, utf8Encode, hexEncode } from './Bytes';
 import { Backend, HTTPResponse } from './Backend';
 import { DiskCache } from './DiskCache';
+import { PendingApproval, PendingQuestion, QuestionAnswer } from './Handoff';
 import { APIError } from './Errors';
 import { J } from './Json';
 import {
@@ -906,6 +907,17 @@ export class AlmaAPI {
     this.check(await this.backend.del('/api/threads/' + encodeQueryComponent(id)));
   }
 
+  async setScheduledSend(id: string, text: string, atMs: number): Promise<void> {
+    const body = new Map<string, J>();
+    body.set('text', J.vStr(text));
+    body.set('at', J.vNum(Math.floor(atMs)));
+    this.check(await this.backend.put('/api/threads/' + encodeQueryComponent(id) + '/scheduled-send', J.vObj(body)));
+  }
+
+  async cancelScheduledSend(id: string): Promise<void> {
+    this.check(await this.backend.del('/api/threads/' + encodeQueryComponent(id) + '/scheduled-send'));
+  }
+
   async updateThread(id: string, fields: J): Promise<void> {
     this.check(await this.backend.put('/api/threads/' + encodeQueryComponent(id), fields));
   }
@@ -958,5 +970,87 @@ export class AlmaAPI {
     }
     const r = this.check(await this.backend.post('/api/threads/' + encodeQueryComponent(id) + '/compact', J.vObj(body)));
     return CompactResult.parse(r.json());
+  }
+
+  async optimizePrompt(prompt: string, model: string | null, threadId: string | null): Promise<string> {
+    const body = new Map<string, J>();
+    body.set('prompt', J.vStr(prompt));
+    body.set('mode', J.vStr('chat'));
+    if (model !== null && model.length > 0) {
+      body.set('model', J.vStr(model));
+    }
+    if (threadId !== null && threadId.length > 0) {
+      body.set('threadId', J.vStr(threadId));
+    }
+    const r = this.check(await this.backend.post('/api/prompt/optimize', J.vObj(body)));
+    const json = r.json();
+    const promptText = json === null ? null : json.str('prompt');
+    if (promptText === null || promptText.trim().length === 0) {
+      throw new APIError(r.status, 'No optimized prompt');
+    }
+    return promptText;
+  }
+
+  async pendingQuestions(): Promise<PendingQuestion[]> {
+    const json = this.check(await this.backend.get('/api/handoff/user-questions')).json();
+    const arr = json === null ? null : json.asArray();
+    const out: PendingQuestion[] = [];
+    if (arr !== null) {
+      for (const item of arr) {
+        const q = PendingQuestion.parse(item);
+        if (q !== null) {
+          out.push(q);
+        }
+      }
+    }
+    return out;
+  }
+
+  async respondQuestion(requestId: string, action: string, answers: QuestionAnswer[] | null): Promise<boolean> {
+    const response = new Map<string, J>();
+    response.set('action', J.vStr(action));
+    if (answers !== null) {
+      const list: J[] = [];
+      for (const answer of answers) {
+        list.push(answer.json());
+      }
+      response.set('answers', J.vArr(list));
+    }
+    const body = new Map<string, J>();
+    body.set('requestId', J.vStr(requestId));
+    body.set('response', J.vObj(response));
+    return (await this.backend.post('/api/handoff/user-questions', J.vObj(body))).isOK();
+  }
+
+  async pendingApprovals(): Promise<PendingApproval[]> {
+    const json = this.check(await this.backend.get('/api/handoff/tool-approvals')).json();
+    const arr = json === null ? null : json.asArray();
+    const out: PendingApproval[] = [];
+    if (arr !== null) {
+      for (const item of arr) {
+        const a = PendingApproval.parse(item);
+        if (a !== null) {
+          out.push(a);
+        }
+      }
+    }
+    return out;
+  }
+
+  async respondApproval(requestId: string, action: string): Promise<boolean> {
+    const response = new Map<string, J>();
+    response.set('action', J.vStr(action));
+    const body = new Map<string, J>();
+    body.set('requestId', J.vStr(requestId));
+    body.set('response', J.vObj(response));
+    return (await this.backend.post('/api/handoff/tool-approvals', J.vObj(body))).isOK();
+  }
+
+  async autoApproveAllTools(): Promise<boolean> {
+    const security = new Map<string, J>();
+    security.set('autoApproveToolRequests', J.vBool(true));
+    const body = new Map<string, J>();
+    body.set('security', J.vObj(security));
+    return (await this.backend.put('/api/settings', J.vObj(body))).isOK();
   }
 }

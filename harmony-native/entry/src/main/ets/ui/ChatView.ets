@@ -1,7 +1,9 @@
 import { AppModel } from '../core/AppModel';
 import { Attachments, PickResult } from '../core/Attachments';
 import { ComposerDrafts } from '../core/ComposerDrafts';
-import { ChatMessage, MessageRole, ModelInfo, OutgoingFile, VoiceNote, Workspace } from '../core/Models';
+import { PendingApproval, PendingQuestion, QuestionAnswer, UserQuestion } from '../core/Handoff';
+import { ChatMessage, MessageRole, ModelInfo, OutgoingFile, ScheduledSend, VoiceNote, Workspace } from '../core/Models';
+import { QuickPhrases } from '../core/QuickPhrases';
 import { RowKeys } from '../core/ThreadLedger';
 import { ComposerFile, QueuedSend, ThreadModel } from '../core/ThreadModel';
 import { VoiceNoteFiles } from '../core/VoiceNotes';
@@ -46,6 +48,15 @@ export struct ChatView {
   @State attachMenu: boolean = false;
   @State sheet: string = '';
   @State renameText: string = '';
+  @State scheduleText: string = '';
+  @State scheduleAt: number = 0;
+  @State optimizing: boolean = false;
+  @State optimizeUndoOriginal: string | null = null;
+  @State optimizeUndoText: string | null = null;
+  @State phraseText: string = '';
+  @State questionRequestId: string = '';
+  @State questionAnswers: QuestionAnswer[] = [];
+  @State handoffBusy: boolean = false;
   @State clock: number = 0;
   @State voiceTick: number = 0;
   @State swipeOffset: number = 0;
@@ -73,11 +84,13 @@ export struct ChatView {
   private autoReadTimer: number = -1;
   private autoReadKey: string = '';
   private lastModelThreadId: string = '';
+  private optimizeGeneration: number = 0;
 
   aboutToAppear(): void {
     this.listener = () => {
       this.tick = this.app.tick;
       this.sync();
+      this.syncQuestionAnswers();
     };
     this.app.addListener('chat-view', this.listener);
     this.lastRecErrorSerial = this.rec().errorSerial;
@@ -779,7 +792,81 @@ export struct ChatView {
         this.renameText = '';
       }
     }
+    if (name === 'schedule') {
+      const current = this.currentSchedule();
+      this.scheduleText = current !== null ? current.text : 'Continue';
+      this.scheduleAt = current !== null ? current.at : Date.now() + 3600000;
+    }
     this.sheet = name;
+  }
+
+  private currentSchedule(): ScheduledSend | null {
+    const m = this.model;
+    if (m === null || m.thread === null || this.tick < 0) {
+      return null;
+    }
+    return m.thread.scheduledSend();
+  }
+
+  private schedulePreset(minutes: number): void {
+    this.scheduleAt = Date.now() + minutes * 60000;
+  }
+
+  private pickScheduleTime(): void {
+    const selected = new Date(this.scheduleAt > 0 ? this.scheduleAt : Date.now() + 3600000);
+    DatePickerDialog.show({
+      start: new Date(),
+      end: new Date(Date.now() + 30 * 86400000),
+      selected: selected,
+      onDateAccept: (value: Date) => {
+        const picked = new Date(value.getFullYear(), value.getMonth(), value.getDate(),
+          selected.getHours(), selected.getMinutes());
+        TimePickerDialog.show({
+          selected: picked,
+          onAccept: (time: TimePickerResult) => {
+            let next = new Date(picked.getFullYear(), picked.getMonth(), picked.getDate(),
+              time.hour, time.minute);
+            if (next.getTime() < Date.now()) {
+              next = new Date(Date.now() + 60000);
+            }
+            this.scheduleAt = next.getTime();
+          }
+        });
+      }
+    });
+  }
+
+  private saveSchedule(): void {
+    const m = this.model;
+    const text = this.scheduleText.trim();
+    if (m === null || text.length === 0 || this.scheduleAt <= Date.now() ||
+      this.scheduleAt > Date.now() + 30 * 86400000) {
+      return;
+    }
+    this.sheet = '';
+    this.app.setScheduledSend(m.threadId, text, this.scheduleAt).catch((e: Error) => {
+      this.alert('Schedule failed', errorMessage(e));
+    });
+  }
+
+  private sendScheduleNow(send: ScheduledSend): void {
+    const m = this.model;
+    if (m === null) {
+      return;
+    }
+    this.app.setScheduledSend(m.threadId, send.text, Date.now()).catch((e: Error) => {
+      this.alert('Send failed', errorMessage(e));
+    });
+  }
+
+  private cancelSchedule(): void {
+    const m = this.model;
+    if (m === null) {
+      return;
+    }
+    this.app.setScheduledSend(m.threadId, null).catch((e: Error) => {
+      this.alert('Cancel failed', errorMessage(e));
+    });
   }
 
   private sheetTitle(): string {
@@ -794,6 +881,12 @@ export struct ChatView {
     }
     if (this.sheet === 'project') {
       return 'Project';
+    }
+    if (this.sheet === 'schedule') {
+      return 'Schedule a send';
+    }
+    if (this.sheet === 'quick') {
+      return 'Quick phrases';
     }
     return 'Chat options';
   }
@@ -1041,6 +1134,196 @@ export struct ChatView {
     setTimeout(() => {
       this.scrollLatest();
     }, 80);
+  }
+
+  private quickPhrases(): string[] {
+    return this.tick >= 0 ? QuickPhrases.phrases().slice(0, QuickPhrases.limit) : [];
+  }
+
+  private pickQuickPhrase(value: string): void {
+    this.sheet = '';
+    if (!QuickPhrases.sends()) {
+      this.draft = value;
+      const m = this.model;
+      if (m !== null) {
+        this.persistDraft(m);
+      }
+      return;
+    }
+    this.draft = value;
+    this.submit(false);
+  }
+
+  private syncOptimizeDraft(value: string): void {
+    if (this.optimizeUndoText !== null && value !== this.optimizeUndoText) {
+      this.optimizeUndoOriginal = null;
+      this.optimizeUndoText = null;
+    }
+  }
+
+  private toggleOptimize(): void {
+    if (this.optimizing) {
+      this.optimizeGeneration++;
+      this.optimizing = false;
+      return;
+    }
+    const m = this.model;
+    const original = this.draft.trim();
+    if (m === null || original.length === 0) {
+      return;
+    }
+    const generation = ++this.optimizeGeneration;
+    const model = m.thread !== null && m.thread.model !== null ? m.thread.model : this.app.selectedModel;
+    this.optimizing = true;
+    const api = this.app.api;
+    if (api === null) {
+      this.optimizing = false;
+      this.alert('Optimize failed', 'Not connected');
+      return;
+    }
+    api.optimizePrompt(original, model, m.threadId).then((optimized: string) => {
+      if (generation !== this.optimizeGeneration || this.draft.trim() !== original) {
+        return;
+      }
+      this.optimizing = false;
+      this.optimizeUndoOriginal = original;
+      this.optimizeUndoText = optimized;
+      this.draft = optimized;
+      this.persistDraft(m);
+    }).catch((e: Error) => {
+      if (generation !== this.optimizeGeneration) {
+        return;
+      }
+      this.optimizing = false;
+      this.alert('Optimize failed', errorMessage(e));
+    });
+  }
+
+  private undoOptimize(): void {
+    if (this.optimizeUndoOriginal !== null) {
+      this.draft = this.optimizeUndoOriginal;
+      const m = this.model;
+      if (m !== null) {
+        this.persistDraft(m);
+      }
+    }
+    this.optimizeUndoOriginal = null;
+    this.optimizeUndoText = null;
+  }
+
+  private pendingQuestion(): PendingQuestion | null {
+    const m = this.model;
+    if (m === null || this.tick < 0) {
+      return null;
+    }
+    for (const q of this.app.pendingQuestions) {
+      if (q.threadId === null || q.threadId === m.threadId) {
+        return q;
+      }
+    }
+    return null;
+  }
+
+  private pendingApproval(): PendingApproval | null {
+    const m = this.model;
+    if (m === null || this.tick < 0) {
+      return null;
+    }
+    for (const a of this.app.pendingApprovals) {
+      if (a.threadId === null || a.threadId === m.threadId) {
+        return a;
+      }
+    }
+    return null;
+  }
+
+  private syncQuestionAnswers(): void {
+    const q = this.pendingQuestion();
+    const id = q === null ? '' : q.requestId;
+    if (id !== this.questionRequestId) {
+      this.questionRequestId = id;
+      this.questionAnswers = q === null ? [] : q.questions.map((_item: UserQuestion): QuestionAnswer => new QuestionAnswer());
+    }
+  }
+
+  private questionAnswerAt(index: number): QuestionAnswer {
+    return index >= 0 && index < this.questionAnswers.length ? this.questionAnswers[index] : new QuestionAnswer();
+  }
+
+  private setQuestionAnswer(index: number, answer: QuestionAnswer): void {
+    if (index < 0 || index >= this.questionAnswers.length) {
+      return;
+    }
+    const next = this.questionAnswers.slice();
+    next[index] = answer;
+    this.questionAnswers = next;
+  }
+
+  private toggleQuestionOption(questionIndex: number, label: string, multi: boolean): void {
+    const answer = new QuestionAnswer();
+    const old = this.questionAnswerAt(questionIndex);
+    answer.custom = multi ? old.custom : '';
+    answer.selected = old.selected.slice();
+    const at = answer.selected.indexOf(label);
+    if (at >= 0) {
+      answer.selected.splice(at, 1);
+    } else {
+      if (multi) {
+        answer.selected.push(label);
+      } else {
+        answer.selected = [label];
+      }
+    }
+    this.setQuestionAnswer(questionIndex, answer);
+  }
+
+  private setQuestionCustom(questionIndex: number, value: string, clearPick: boolean): void {
+    const answer = new QuestionAnswer();
+    const old = this.questionAnswerAt(questionIndex);
+    answer.custom = value;
+    answer.selected = clearPick && value.length > 0 ? [] : old.selected.slice();
+    this.setQuestionAnswer(questionIndex, answer);
+  }
+
+  private questionComplete(q: PendingQuestion): boolean {
+    return this.questionAnswers.length === q.questions.length &&
+      this.questionAnswers.every((answer: QuestionAnswer): boolean => answer.answered());
+  }
+
+  private submitQuestion(q: PendingQuestion, answers: QuestionAnswer[] | null): void {
+    if (this.handoffBusy) {
+      return;
+    }
+    this.handoffBusy = true;
+    this.app.answerQuestion(q.requestId, answers === null ? 'skip' : 'submit', answers)
+      .then((ok: boolean) => {
+        this.handoffBusy = false;
+        if (!ok) {
+          this.alert('Question failed', 'The computer no longer has this question.');
+        }
+      })
+      .catch((e: Error) => {
+        this.handoffBusy = false;
+        this.alert('Question failed', errorMessage(e));
+      });
+  }
+
+  private answerApproval(a: PendingApproval, action: string): void {
+    if (this.handoffBusy) {
+      return;
+    }
+    this.handoffBusy = true;
+    this.app.answerApproval(a.requestId, action)
+      .then((ok: boolean) => {
+        this.handoffBusy = false;
+        if (!ok) {
+          this.alert('Approval failed', 'The request is no longer pending.');
+        }
+      })
+      .catch((e: Error) => {
+        this.handoffBusy = false;
+        this.alert('Approval failed', errorMessage(e));
+      });
   }
 
   private recPhase(): string {
@@ -1738,7 +2021,254 @@ export struct ChatView {
             .padding({ left: 12, right: 12 })
           }
 
+          if (this.currentSchedule() !== null) {
+            Row({ space: 8 }) {
+              Text('Sends “' + (this.currentSchedule() as ScheduledSend).text.replace(/\s+/g, ' ') +
+                '” at ' + (this.currentSchedule() as ScheduledSend).when())
+                .fontSize(12)
+                .fontColor(this.p().foreground)
+                .layoutWeight(1)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+              Button('Now')
+                .fontSize(12)
+                .fontColor(this.p().primaryForeground)
+                .backgroundColor(this.p().primary)
+                .height(28)
+                .borderRadius(14)
+                .padding({ left: 8, right: 8 })
+                .onClick(() => {
+                  this.sendScheduleNow(this.currentSchedule() as ScheduledSend);
+                })
+              Button('×')
+                .fontSize(13)
+                .fontColor(this.p().mutedForeground)
+                .backgroundColor(Color.Transparent)
+                .height(28)
+                .width(28)
+                .padding(0)
+                .onClick(() => {
+                  this.cancelSchedule();
+                })
+            }
+            .width('100%')
+            .padding({ left: 18, right: 12, top: 4, bottom: 4 })
+            .backgroundColor(this.p().card)
+            .border({ width: 1, color: this.p().border })
+            .borderRadius(18)
+            .margin({ left: 12, right: 12, bottom: 2 })
+          }
+
           Column({ space: 6 }) {
+            if (this.pendingQuestion() !== null) {
+              Column({ space: 10 }) {
+                ForEach((this.pendingQuestion() as PendingQuestion).questions, (question: UserQuestion, index: number) => {
+                  Column({ space: 6 }) {
+                    if (question.header.length > 0) {
+                      Text(question.header.toUpperCase())
+                        .fontSize(10)
+                        .fontWeight(FontWeight.Bold)
+                        .fontColor(this.p().primary)
+                    }
+                    Text(question.question)
+                      .fontSize(14)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.p().foreground)
+                      .width('100%')
+                    ForEach(question.options, (option: QuestionOption) => {
+                      Row({ space: 8 }) {
+                        Text(this.questionAnswerAt(index).selected.indexOf(option.label) >= 0 ? '●' : '○')
+                          .fontSize(14)
+                          .fontColor(this.questionAnswerAt(index).selected.indexOf(option.label) >= 0
+                            ? this.p().primary
+                            : this.p().mutedForeground)
+                        Column({ space: 2 }) {
+                          Text(option.label)
+                            .fontSize(13)
+                            .fontColor(this.p().foreground)
+                          if (option.description !== null) {
+                            Text(option.description as string)
+                              .fontSize(11)
+                              .fontColor(this.p().mutedForeground)
+                          }
+                        }
+                        .alignItems(HorizontalAlign.Start)
+                        .layoutWeight(1)
+                      }
+                      .width('100%')
+                      .padding({ left: 10, right: 10, top: 7, bottom: 7 })
+                      .backgroundColor(this.questionAnswerAt(index).selected.indexOf(option.label) >= 0
+                        ? this.p().secondary
+                        : this.p().card)
+                      .borderRadius(10)
+                      .onClick(() => {
+                        this.toggleQuestionOption(index, option.label, question.multiSelect);
+                      })
+                    }, (option: QuestionOption) => question.id + ':' + option.label + ':' +
+                      (this.questionAnswerAt(index).selected.indexOf(option.label) >= 0 ? '1' : '0'))
+                    if (question.allowCustomAnswer) {
+                      TextInput({ text: this.questionAnswerAt(index).custom, placeholder: 'Something else…' })
+                        .width('100%')
+                        .height(38)
+                        .fontSize(13)
+                        .fontColor(this.p().foreground)
+                        .placeholderColor(this.p().mutedForeground)
+                        .backgroundColor(this.p().card)
+                        .borderRadius(10)
+                        .type(question.isSecret ? InputType.Password : InputType.Normal)
+                        .onChange((value: string) => {
+                          this.setQuestionCustom(index, value, !question.multiSelect);
+                        })
+                    }
+                  }
+                  .width('100%')
+                  .alignItems(HorizontalAlign.Start)
+                }, (question: UserQuestion) => (this.pendingQuestion() as PendingQuestion).requestId + ':' +
+                  question.id + ':' + JSON.stringify(this.questionAnswerAt(question.id)))
+                Row() {
+                  Button('Skip')
+                    .fontSize(13)
+                    .fontColor(this.p().mutedForeground)
+                    .backgroundColor(Color.Transparent)
+                    .height(32)
+                    .enabled(!this.handoffBusy)
+                    .onClick(() => {
+                      this.submitQuestion(this.pendingQuestion() as PendingQuestion, null);
+                    })
+                  Button('Submit')
+                    .fontSize(13)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.questionComplete(this.pendingQuestion() as PendingQuestion)
+                      ? this.p().primaryForeground
+                      : this.p().mutedForeground)
+                    .backgroundColor(this.questionComplete(this.pendingQuestion() as PendingQuestion)
+                      ? this.p().primary
+                      : this.p().secondary)
+                    .height(32)
+                    .borderRadius(16)
+                    .padding({ left: 14, right: 14 })
+                    .enabled(this.questionComplete(this.pendingQuestion() as PendingQuestion) && !this.handoffBusy)
+                    .onClick(() => {
+                      this.submitQuestion(this.pendingQuestion() as PendingQuestion, this.questionAnswers.slice());
+                    })
+                }
+                .width('100%')
+                .alignItems(VerticalAlign.Center)
+              }
+              .width('100%')
+              .padding(12)
+              .backgroundColor(this.p().card)
+              .border({ width: 1, color: this.p().primary })
+              .borderRadius(16)
+            }
+
+            if (this.pendingApproval() !== null) {
+              Column({ space: 8 }) {
+                Text((this.pendingApproval() as PendingApproval).title.length > 0
+                  ? (this.pendingApproval() as PendingApproval).title
+                  : 'Allow tool?')
+                  .fontSize(14)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor((this.pendingApproval() as PendingApproval).danger
+                    ? this.p().destructive
+                    : this.p().foreground)
+                if ((this.pendingApproval() as PendingApproval).asked() !== null) {
+                  Text((this.pendingApproval() as PendingApproval).asked() as string)
+                    .fontSize(12)
+                    .fontColor(this.p().foreground)
+                    .width('100%')
+                    .padding(8)
+                    .backgroundColor(this.p().secondary)
+                    .borderRadius(10)
+                }
+                if ((this.pendingApproval() as PendingApproval).description !== null) {
+                  Text((this.pendingApproval() as PendingApproval).description as string)
+                    .fontSize(11)
+                    .fontColor(this.p().mutedForeground)
+                    .width('100%')
+                }
+                Row({ space: 6 }) {
+                  Button('Deny')
+                    .layoutWeight(1)
+                    .height(34)
+                    .fontSize(12)
+                    .fontColor(this.p().foreground)
+                    .backgroundColor(this.p().secondary)
+                    .borderRadius(17)
+                    .enabled(!this.handoffBusy)
+                    .onClick(() => {
+                      this.answerApproval(this.pendingApproval() as PendingApproval, 'deny');
+                    })
+                Button('Allow in Chat')
+                    .layoutWeight(1)
+                    .height(34)
+                    .fontSize(12)
+                    .fontColor(this.p().foreground)
+                    .backgroundColor(this.p().secondary)
+                    .borderRadius(17)
+                    .enabled(!this.handoffBusy)
+                    .onClick(() => {
+                      this.answerApproval(this.pendingApproval() as PendingApproval, 'allow_always');
+                    })
+                  Button('Allow')
+                    .layoutWeight(1)
+                    .height(34)
+                    .fontSize(12)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.p().primaryForeground)
+                    .backgroundColor(this.p().primary)
+                    .borderRadius(17)
+                    .enabled(!this.handoffBusy)
+                    .onClick(() => {
+                      this.answerApproval(this.pendingApproval() as PendingApproval, 'allow_once');
+                    })
+                }
+                .width('100%')
+                Text('Run every tool without asking from now on')
+                  .fontSize(11)
+                  .fontColor(this.p().mutedForeground)
+                  .width('100%')
+                  .textAlign(TextAlign.End)
+                  .onClick(() => {
+                    this.app.approveAllTools().catch((e: Error) => {
+                    });
+                  })
+              }
+              .width('100%')
+              .padding(12)
+              .backgroundColor(this.p().card)
+              .border({ width: 1, color: this.p().border })
+              .borderRadius(16)
+            }
+
+            if (this.draft.trim().length > 0 && !this.recordingVisible()) {
+              Row({ space: 6 }) {
+                Button(this.optimizing ? 'Cancel' : 'Optimize')
+                  .fontSize(12)
+                  .fontColor(this.p().foreground)
+                  .backgroundColor(this.p().secondary)
+                  .height(28)
+                  .borderRadius(14)
+                  .padding({ left: 8, right: 8 })
+                  .onClick(() => {
+                    this.toggleOptimize();
+                  })
+                if (this.optimizeUndoOriginal !== null) {
+                  Button('Undo')
+                    .fontSize(12)
+                    .fontColor(this.p().primaryForeground)
+                    .backgroundColor(this.p().primary)
+                    .height(28)
+                    .borderRadius(14)
+                    .padding({ left: 8, right: 8 })
+                    .onClick(() => {
+                      this.undoOptimize();
+                    })
+                }
+              }
+              .width('100%')
+              .padding({ left: 12, right: 12, bottom: 2 })
+            }
             if (this.attachments.length > 0) {
               Scroll() {
                 Row({ space: 8 }) {
@@ -1994,6 +2524,7 @@ export struct ChatView {
                   .constraintSize({ minHeight: 40, maxHeight: 120 })
                   .onChange((value: string) => {
                     this.draft = value;
+                    this.syncOptimizeDraft(value);
                     this.persistDraft(this.model);
                   })
                 if (this.canRecord()) {
@@ -2058,6 +2589,14 @@ export struct ChatView {
                     .onClick(() => {
                       this.submit(false);
                     })
+                    .gesture(
+                      LongPressGesture()
+                        .onAction(() => {
+                          if (this.quickPhrases().length > 0) {
+                            this.sheet = 'quick';
+                          }
+                        })
+                    )
                 }
               }
               .width('100%')
@@ -2246,6 +2785,116 @@ export struct ChatView {
                     this.pickProject(w.id);
                   })
                 }, (w: Workspace) => w.id + '|' + w.name + '|' + (this.projectSelected(w.id) ? '1' : '0'))
+              } else if (this.sheet === 'quick') {
+                ForEach(this.quickPhrases(), (phrase: string) => {
+                  Button(phrase)
+                    .width('100%')
+                    .height(40)
+                    .fontSize(14)
+                    .fontColor(this.p().foreground)
+                    .backgroundColor(this.p().card)
+                    .borderRadius(12)
+                    .padding({ left: 12, right: 12 })
+                    .onClick(() => {
+                      this.pickQuickPhrase(phrase);
+                    })
+                }, (phrase: string) => phrase)
+                Row() {
+                  Text('Send immediately on pick')
+                    .fontSize(13)
+                    .fontColor(this.p().foreground)
+                    .layoutWeight(1)
+                  Button(QuickPhrases.sends() ? 'On' : 'Off')
+                    .fontSize(12)
+                    .fontColor(QuickPhrases.sends() ? this.p().primaryForeground : this.p().foreground)
+                    .backgroundColor(QuickPhrases.sends() ? this.p().primary : this.p().secondary)
+                    .height(30)
+                    .borderRadius(15)
+                    .padding({ left: 10, right: 10 })
+                    .onClick(() => {
+                      QuickPhrases.setSends(!QuickPhrases.sends());
+                      this.tick++;
+                    })
+                }
+                .width('100%')
+                .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+              } else if (this.sheet === 'schedule') {
+                TextArea({ text: this.scheduleText, placeholder: 'Message' })
+                  .width('100%')
+                  .fontSize(14)
+                  .fontColor(this.p().foreground)
+                  .placeholderColor(this.p().mutedForeground)
+                  .backgroundColor(this.p().card)
+                  .borderRadius(12)
+                  .border({ width: 1, color: this.p().input })
+                  .maxLength(4000)
+                  .constraintSize({ minHeight: 78, maxHeight: 140 })
+                  .padding({ left: 12, right: 12, top: 10, bottom: 10 })
+                  .onChange((value: string) => {
+                    this.scheduleText = value;
+                  })
+                Row()
+                  .width('100%')
+                  .height(44)
+                  .borderRadius(12)
+                  .backgroundColor(this.p().card)
+                  .padding({ left: 12, right: 12 })
+                  .onClick(() => {
+                    this.pickScheduleTime();
+                  }) {
+                  Text('Time')
+                    .fontSize(14)
+                    .fontColor(this.p().foreground)
+                    .layoutWeight(1)
+                  Text(ScheduledSend.whenText(this.scheduleAt))
+                    .fontSize(13)
+                    .fontColor(this.p().primary)
+                }
+                Row({ space: 6 }) {
+                  ForEach([30, 60, 180, 300], (minutes: number) => {
+                    Button(minutes < 60 ? minutes + ' min' : (minutes / 60) + ' hour' + (minutes >= 120 ? 's' : ''))
+                      .fontSize(12)
+                      .fontColor(this.p().foreground)
+                      .backgroundColor(this.p().secondary)
+                      .height(30)
+                      .borderRadius(15)
+                      .padding({ left: 8, right: 8 })
+                      .onClick(() => {
+                        this.schedulePreset(minutes);
+                      })
+                  }, (minutes: number) => String(minutes) + '|' + String(this.scheduleAt))
+                }
+                .width('100%')
+                Button('Schedule')
+                  .width('100%')
+                  .height(42)
+                  .fontSize(14)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.scheduleText.trim().length > 0 && this.scheduleAt > Date.now()
+                    ? this.p().primaryForeground
+                    : this.p().mutedForeground)
+                  .backgroundColor(this.scheduleText.trim().length > 0 && this.scheduleAt > Date.now()
+                    ? this.p().primary
+                    : this.p().secondary)
+                  .borderRadius(12)
+                  .enabled(this.scheduleText.trim().length > 0 && this.scheduleAt > Date.now())
+                  .onClick(() => {
+                    this.saveSchedule();
+                  })
+                if (this.currentSchedule() !== null) {
+                  Button('Cancel scheduled send')
+                    .width('100%')
+                    .height(42)
+                    .fontSize(14)
+                    .fontColor(this.p().destructive)
+                    .backgroundColor(this.p().secondary)
+                    .borderRadius(12)
+                    .margin({ top: 6 })
+                    .onClick(() => {
+                      this.sheet = '';
+                      this.cancelSchedule();
+                    })
+                }
               } else {
                 if (this.hasModel() && this.m().contextUsage !== null) {
                   Column() {
@@ -2320,6 +2969,17 @@ export struct ChatView {
                     .onClick(() => {
                       this.sheet = '';
                       this.retryLast();
+                    })
+                  Button('Schedule a send…')
+                    .width('100%')
+                    .height(42)
+                    .fontSize(14)
+                    .fontColor(this.p().foreground)
+                    .backgroundColor(this.p().secondary)
+                    .borderRadius(12)
+                    .margin({ top: 6 })
+                    .onClick(() => {
+                      this.openSheet('schedule');
                     })
                   Button('Delete chat')
                     .width('100%')

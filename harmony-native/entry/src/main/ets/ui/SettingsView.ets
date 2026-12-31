@@ -1,6 +1,7 @@
 import { common } from '@kit.AbilityKit';
 import { AppModel } from '../core/AppModel';
 import { Pairing } from '../core/Pairing';
+import { QuickPhrases } from '../core/QuickPhrases';
 import { scanPairingQr } from './PairingView';
 import { formatRelativeTime, Palette, Theme } from './Theme';
 
@@ -14,6 +15,7 @@ export struct SettingsView {
   @State addLink: string = '';
   @State localError: string = '';
   @State scanning: boolean = false;
+  @State phraseDraft: string = '';
 
   aboutToAppear(): void {
     this.listener = () => {
@@ -114,6 +116,29 @@ export struct SettingsView {
 
   private voicePhoneFirst(): boolean {
     return this.tick >= 0 && this.app.voicePhoneFirst();
+  }
+
+  private phrases(): string[] {
+    return this.tick >= 0 ? QuickPhrases.phrases() : [];
+  }
+
+  private addPhrase(): void {
+    const value = this.phraseDraft.trim();
+    if (value.length === 0) {
+      return;
+    }
+    const list = QuickPhrases.phrases();
+    if (list.length < QuickPhrases.limit && !list.includes(value)) {
+      list.push(value);
+      QuickPhrases.set(list);
+      this.phraseDraft = '';
+      this.tick++;
+    }
+  }
+
+  private removePhrase(value: string): void {
+    QuickPhrases.set(QuickPhrases.phrases().filter((s: string): boolean => s !== value));
+    this.tick++;
   }
 
   private foldErrorText(): string {
@@ -374,6 +399,72 @@ export struct SettingsView {
               }
             }
             .width('100%')
+          }
+          .width('100%')
+          .padding(14)
+          .backgroundColor(this.p().card)
+          .borderRadius(14)
+          .border({ width: 1, color: this.p().border })
+          .alignItems(HorizontalAlign.Start)
+
+          Column() {
+            Text('Quick phrases')
+              .fontSize(12)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.p().mutedForeground)
+              .width('100%')
+              .margin({ bottom: 8 })
+            Text('Hold Send in a chat to pick one. Up to ' + String(QuickPhrases.limit) + '.')
+              .fontSize(11)
+              .lineHeight(16)
+              .fontColor(this.p().mutedForeground)
+              .width('100%')
+            ForEach(this.phrases(), (phrase: string) => {
+              Row() {
+                Text(phrase)
+                  .fontSize(13)
+                  .fontColor(this.p().foreground)
+                  .layoutWeight(1)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                Button('Remove')
+                  .fontSize(11)
+                  .fontColor(this.p().destructive)
+                  .backgroundColor(Color.Transparent)
+                  .height(26)
+                  .onClick(() => {
+                    this.removePhrase(phrase);
+                  })
+              }
+              .width('100%')
+              .padding({ top: 6, bottom: 6 })
+              .border({ width: { bottom: 1 }, color: this.p().border })
+            }, (phrase: string) => phrase)
+            Row({ space: 8 }) {
+              TextInput({ text: this.phraseDraft, placeholder: 'New phrase' })
+                .layoutWeight(1)
+                .height(38)
+                .fontSize(13)
+                .fontColor(this.p().foreground)
+                .placeholderColor(this.p().mutedForeground)
+                .backgroundColor(this.p().secondary)
+                .borderRadius(12)
+                .onChange((value: string) => {
+                  this.phraseDraft = value;
+                })
+              Button('Add')
+                .height(38)
+                .fontSize(13)
+                .fontColor(this.phraseDraft.trim().length > 0 ? this.p().primaryForeground : this.p().mutedForeground)
+                .backgroundColor(this.phraseDraft.trim().length > 0 ? this.p().primary : this.p().secondary)
+                .borderRadius(12)
+                .enabled(this.phraseDraft.trim().length > 0)
+                .onClick(() => {
+                  this.addPhrase();
+                })
+            }
+            .width('100%')
+            .margin({ top: 10 })
           }
           .width('100%')
           .padding(14)
