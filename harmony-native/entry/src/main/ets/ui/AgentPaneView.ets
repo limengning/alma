@@ -1,8 +1,16 @@
 import { AppModel } from '../core/AppModel';
-import { AgentChatModel, HerdrChatItem, HerdrChatKind, HerdrChatTurn } from '../core/herdr/HerdrModel';
+import { AgentChatModel, HerdrChatItem, HerdrChatKind, HerdrChatTurn, HerdrPaneSettings, HerdrRewindInfo, HerdrRewindPoint, HerdrTodo } from '../core/herdr/HerdrModel';
 import { HerdrPane, HerdrStatus, HerdrStatusUtil } from '../core/herdr/HerdrModels';
+import { PendingPrompt, PromptOption } from '../core/herdr/Prompt';
 import { Palette, Theme } from './Theme';
+import { AgentDockView } from './AgentDockView';
 import { RailMark, TurnRail } from './TurnRail';
+
+class CommandRow {
+  name: string = '';
+  description: string = '';
+  source: string = '';
+}
 
 @Component
 export struct AgentPaneView {
@@ -15,6 +23,19 @@ export struct AgentPaneView {
   @State busy: boolean = false;
   @State railMarks: RailMark[] = [];
   @State railCurrent: number = -1;
+  @State todosOpen: boolean = true;
+  @State prompt: PendingPrompt | null = null;
+  @State answerText: string = '';
+  @State questionBusy: boolean = false;
+  @State findOpen: boolean = false;
+  @State findQuery: string = '';
+  @State findIndex: number = -1;
+  @State findTotal: number = 0;
+  @State takeBackId: string = '';
+  @State rewind: HerdrRewindInfo | null = null;
+  @State rewindBusy: boolean = false;
+  @State commands: CommandRow[] = [];
+  @State dockMode: string = 'chat';
   private scroller: Scroller = new Scroller();
   private followBottom: boolean = true;
   private lastAppendTick: number = -1;
@@ -24,6 +45,8 @@ export struct AgentPaneView {
   private listScrolling: boolean = false;
   private rowIndexCache: Map<string, number> = new Map<string, number>();
   private rowIndexKey: string = '';
+  private promptTimer: number = -1;
+  private commandsFor: string = '';
 
   aboutToAppear(): void {
     this.listener = () => {
@@ -32,10 +55,17 @@ export struct AgentPaneView {
     };
     this.app.addListener('agent-pane', this.listener);
     this.syncChat();
+    this.promptTimer = setInterval(() => {
+      this.refreshPrompt();
+    }, 4000);
   }
 
   aboutToDisappear(): void {
     this.app.removeListener('agent-pane');
+    if (this.promptTimer >= 0) {
+      clearInterval(this.promptTimer);
+      this.promptTimer = -1;
+    }
   }
 
   private p(): Palette {
@@ -91,6 +121,26 @@ export struct AgentPaneView {
     return HerdrStatusUtil.label(this.status());
   }
 
+  /** The model and effort the session runs on, as its transcript records. */
+  private settingsLine(): string {
+    const chat = this.chat();
+    if (chat === null || chat.settings === null) {
+      return '';
+    }
+    const settings: HerdrPaneSettings = chat.settings as HerdrPaneSettings;
+    const parts: string[] = [];
+    if (settings.model !== null && settings.model.length > 0) {
+      parts.push(settings.model);
+    }
+    if (settings.effort !== null && settings.effort.length > 0) {
+      parts.push('effort ' + settings.effort);
+    }
+    if (settings.permissionMode !== null && settings.permissionMode.length > 0) {
+      parts.push(settings.permissionMode);
+    }
+    return parts.join(' · ');
+  }
+
   private phaseText(): string {
     const chat = this.chat();
     if (chat === null) {
@@ -128,6 +178,29 @@ export struct AgentPaneView {
 
   private canStop(): boolean {
     return this.status() === HerdrStatus.Working || this.status() === HerdrStatus.Blocked;
+  }
+
+  /** Whether a question waits: the pane is blocked, or its latest turn's
+   *  question tool has no result yet. */
+  private needsInput(): boolean {
+    if (this.status() === HerdrStatus.Blocked) {
+      return true;
+    }
+    const chat = this.chat();
+    if (chat === null) {
+      return false;
+    }
+    for (let i = chat.items.length - 1; i >= Math.max(0, chat.items.length - 6); i--) {
+      const item = chat.items[i];
+      if (item.kind === HerdrChatKind.User) {
+        return false;
+      }
+      if (item.tool !== null && !item.tool.done &&
+        (item.tool.name === 'AskUserQuestion' || item.tool.name === 'ask_user_question')) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /** Reloads the session's turn list when the session or its newest user
@@ -171,7 +244,220 @@ export struct AgentPaneView {
         }, 60);
       }
     }
+    if (this.findOpen) {
+      this.runFind();
+    }
     this.syncRailMarks();
+  }
+
+  /** Reads the question off the pane's screen, when one waits. */
+  private refreshPrompt(): void {
+    const chat = this.chat();
+    if (chat === null || !this.needsInput() || this.questionBusy) {
+      return;
+    }
+    chat.readPrompt().then((prompt: PendingPrompt | null) => {
+      this.prompt = prompt;
+    }).catch((e: Error) => {
+    });
+  }
+
+  private answer(option: number | null, text: string | null, submit: boolean): void {
+    const chat = this.chat();
+    if (chat === null || this.questionBusy) {
+      return;
+    }
+    this.questionBusy = true;
+    chat.answer(option, text, submit).then((next: PendingPrompt | null) => {
+      this.questionBusy = false;
+      this.prompt = next;
+      this.answerText = '';
+    }).catch((e: Error) => {
+      this.questionBusy = false;
+    });
+  }
+
+  /** Skips what waits: Esc on the pane, as the banner's skip does. */
+  private skipQuestion(): void {
+    const chat = this.chat();
+    if (chat === null || this.questionBusy) {
+      return;
+    }
+    this.questionBusy = true;
+    chat.stop(() => {
+      this.tick = this.app.tick;
+    }).then((ok: boolean) => {
+      this.questionBusy = false;
+      this.prompt = null;
+    }).catch((e: Error) => {
+      this.questionBusy = false;
+    });
+  }
+
+  private openTakeBack(itemId: string): void {
+    const chat = this.chat();
+    if (chat === null || this.rewindBusy) {
+      return;
+    }
+    this.takeBackId = itemId;
+    if (this.rewind === null) {
+      this.rewindBusy = true;
+      chat.rewindPoints().then((info: HerdrRewindInfo) => {
+        this.rewind = info;
+        this.rewindBusy = false;
+      }).catch((e: Error) => {
+        this.rewind = new HerdrRewindInfo();
+        this.rewindBusy = false;
+      });
+    }
+  }
+
+  private takeBackPoint(): HerdrRewindPoint | null {
+    const info = this.rewind;
+    if (info === null) {
+      return null;
+    }
+    for (const point of info.points) {
+      if (point.id === this.takeBackId) {
+        return point;
+      }
+    }
+    return null;
+  }
+
+  private takeBack(mode: string): void {
+    const chat = this.chat();
+    const id = this.takeBackId;
+    if (chat === null || id.length === 0 || this.rewindBusy) {
+      return;
+    }
+    this.rewindBusy = true;
+    chat.takeBack(id, mode).then((ok: boolean) => {
+      this.rewindBusy = false;
+      this.takeBackId = '';
+      if (ok) {
+        chat.startOver();
+        this.tick = this.app.tick;
+        this.syncChat();
+      }
+    }).catch((e: Error) => {
+      this.rewindBusy = false;
+    });
+  }
+
+  /** The slash commands the agent runs on the computer, fetched once per
+   *  pane, filtered by what's typed. */
+  private commandMatches(): CommandRow[] {
+    const draft = this.draft;
+    if (draft.length < 2 || draft.charAt(0) !== '/') {
+      return [];
+    }
+    const at = draft.indexOf(' ');
+    if (at >= 0) {
+      return [];
+    }
+    const q = draft.substring(1).toLowerCase();
+    return this.commands.filter((row: CommandRow): boolean => row.name.toLowerCase().startsWith(q))
+      .slice(0, 8);
+  }
+
+  private loadCommands(): void {
+    const pane = this.pane();
+    const agents = this.app.agents;
+    if (pane === null || agents === null) {
+      return;
+    }
+    const agent = pane.sessionAgent ?? pane.agent ?? 'claude';
+    const key = this.paneId + '|' + agent;
+    if (key === this.commandsFor) {
+      return;
+    }
+    this.commandsFor = key;
+    agents.commands(this.paneId, agent).then((json) => {
+      const rows: CommandRow[] = [];
+      const list = json === null ? null : json.arr('commands');
+      if (list !== null) {
+        for (const item of list) {
+          const row = new CommandRow();
+          row.name = item.str('name') ?? '';
+          row.description = item.str('description') ?? '';
+          row.source = item.str('source') ?? '';
+          if (row.name.length > 0) {
+            rows.push(row);
+          }
+        }
+      }
+      this.commands = rows;
+    }).catch((e: Error) => {
+    });
+  }
+
+  private insertCommand(name: string): void {
+    this.draft = '/' + name + ' ';
+    this.loadCommands();
+  }
+
+  /** The rows the find's matches sit on, first match at `findIndex`. */
+  private findRows(): number[] {
+    const chat = this.chat();
+    if (chat === null) {
+      return [];
+    }
+    const q = this.findQuery.trim().toLowerCase();
+    if (q.length === 0) {
+      return [];
+    }
+    const rows: number[] = [];
+    for (let i = 0; i < chat.items.length; i++) {
+      if (this.itemText(chat.items[i]).toLowerCase().includes(q)) {
+        const row = this.rowOf(chat.items[i].id);
+        if (row >= 0) {
+          rows.push(row);
+        }
+      }
+    }
+    return rows;
+  }
+
+  private runFind(): void {
+    const rows = this.findRows();
+    this.findTotal = rows.length;
+    if (rows.length === 0) {
+      this.findIndex = -1;
+      return;
+    }
+    if (this.findIndex < 0 || this.findIndex >= rows.length) {
+      this.findIndex = rows.length - 1;
+    }
+    const target = rows[this.findIndex];
+    this.followBottom = false;
+    this.scroller.scrollToIndex(target, false, ScrollAlign.CENTER);
+  }
+
+  private findStep(d: number): void {
+    const rows = this.findRows();
+    if (rows.length === 0) {
+      return;
+    }
+    let at = this.findIndex < 0 ? rows.length - 1 : this.findIndex;
+    at = ((at + d) % rows.length + rows.length) % rows.length;
+    this.findIndex = at;
+    this.runFind();
+  }
+
+  /** Loads an earlier page for the find, then looks again. */
+  private findOlder(): void {
+    const chat = this.chat();
+    if (chat === null || chat.loadingOlder || !chat.hasOlder()) {
+      return;
+    }
+    this.followBottom = false;
+    chat.loadEarlier(() => {
+      this.tick = this.app.tick;
+    }).then((added: number) => {
+      this.runFind();
+    }).catch((e: Error) => {
+    });
   }
 
   /** The rail's ticks: every message sent (as the computer lists them),
@@ -305,12 +591,12 @@ export struct AgentPaneView {
     }
   }
 
-  private jumpTo(row: number, smooth: boolean): void {
-    this.scroller.scrollToIndex(row, smooth, ScrollAlign.START);
+  private jumpTo(row: number, smooth: boolean, align: ScrollAlign): void {
+    this.scroller.scrollToIndex(row, smooth, align);
     // Again, where the row really is once what came with it measured.
     setTimeout(() => {
       if (!this.listScrolling) {
-        this.scroller.scrollToIndex(row, false, ScrollAlign.START);
+        this.scroller.scrollToIndex(row, false, align);
       }
     }, 350);
   }
@@ -323,7 +609,7 @@ export struct AgentPaneView {
     this.followBottom = false;
     const row = this.rowOf(id);
     if (row >= 0) {
-      this.jumpTo(row, chat.items.length <= 200);
+      this.jumpTo(row, chat.items.length <= 200, ScrollAlign.START);
       return;
     }
     if (!chat.hasOlder()) {
@@ -341,7 +627,7 @@ export struct AgentPaneView {
       }
       // The rows just loaded are in the list from the next frame.
       setTimeout(() => {
-        this.jumpTo(target, false);
+        this.jumpTo(target, false, ScrollAlign.START);
       }, 30);
     }).catch((e: Error) => {
     });
@@ -427,6 +713,16 @@ export struct AgentPaneView {
     return this.chat() !== null;
   }
 
+  private todoDot(status: string): string {
+    if (status === 'completed') {
+      return this.p().statusDone;
+    }
+    if (status === 'in_progress') {
+      return this.p().statusWaiting;
+    }
+    return this.p().mutedForeground;
+  }
+
   build() {
     Column() {
       Row() {
@@ -457,11 +753,32 @@ export struct AgentPaneView {
             Text(this.statusLabel())
               .fontSize(12)
               .fontColor(this.p().mutedForeground)
+            if (this.settingsLine().length > 0) {
+              Text(this.settingsLine())
+                .fontSize(11)
+                .fontColor(this.p().mutedForeground)
+                .maxLines(1)
+                .margin({ left: 8 })
+                .layoutWeight(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+            }
           }
           .margin({ top: 2 })
         }
         .alignItems(HorizontalAlign.Start)
         .layoutWeight(1)
+        Button(this.findOpen ? '✕' : '⌕')
+          .fontSize(18)
+          .fontColor(this.p().foreground)
+          .backgroundColor(Color.Transparent)
+          .width(32)
+          .height(38)
+          .onClick(() => {
+            this.findOpen = !this.findOpen;
+            this.findQuery = '';
+            this.findIndex = -1;
+            this.findTotal = 0;
+          })
         if (this.canStop()) {
           Button(this.busy ? 'Stopping…' : 'Stop')
             .fontSize(12)
@@ -470,6 +787,7 @@ export struct AgentPaneView {
             .height(32)
             .borderRadius(16)
             .enabled(!this.busy)
+            .margin({ left: 6 })
             .onClick(() => {
               this.stop();
             })
@@ -478,6 +796,107 @@ export struct AgentPaneView {
       .width('100%')
       .alignItems(VerticalAlign.Center)
       .padding({ left: 16, right: 16, top: 16, bottom: 8 })
+
+      if (this.dockMode !== 'chat') {
+        Row({ space: 6 }) {
+          Button('Chat')
+            .fontSize(12)
+            .fontColor(this.dockMode === 'chat' ? this.p().primaryForeground : this.p().foreground)
+            .backgroundColor(this.dockMode === 'chat' ? this.p().primary : this.p().secondary)
+            .height(28)
+            .borderRadius(14)
+            .padding({ left: 12, right: 12 })
+            .onClick(() => {
+              this.dockMode = 'chat';
+            })
+          Button('Files')
+            .fontSize(12)
+            .fontColor(this.dockMode === 'files' ? this.p().primaryForeground : this.p().foreground)
+            .backgroundColor(this.dockMode === 'files' ? this.p().primary : this.p().secondary)
+            .height(28)
+            .borderRadius(14)
+            .padding({ left: 12, right: 12 })
+            .onClick(() => {
+              this.dockMode = 'files';
+            })
+          Button('Screen')
+            .fontSize(12)
+            .fontColor(this.dockMode === 'terminal' ? this.p().primaryForeground : this.p().foreground)
+            .backgroundColor(this.dockMode === 'terminal' ? this.p().primary : this.p().secondary)
+            .height(28)
+            .borderRadius(14)
+            .padding({ left: 12, right: 12 })
+            .onClick(() => {
+              this.dockMode = 'terminal';
+            })
+          Column()
+            .layoutWeight(1)
+        }
+        .width('100%')
+        .padding({ left: 16, right: 16, bottom: 8 })
+        AgentDockView({ paneId: this.paneId, mode: this.dockMode === 'terminal' ? 'terminal' : 'files' })
+          .width('100%')
+          .layoutWeight(1)
+      } else {
+        Column() {
+        if (this.findOpen) {
+        Row({ space: 8 }) {
+          TextInput({ text: this.findQuery, placeholder: 'Find in conversation' })
+            .layoutWeight(1)
+            .height(34)
+            .fontSize(13)
+            .fontColor(this.p().foreground)
+            .placeholderColor(this.p().mutedForeground)
+            .backgroundColor(this.p().secondary)
+            .borderRadius(10)
+            .onChange((value: string) => {
+              this.findQuery = value;
+              this.findIndex = -1;
+              this.runFind();
+            })
+          Text(this.findTotal > 0 ? String(this.findIndex + 1) + '/' + String(this.findTotal) : '0/0')
+            .fontSize(12)
+            .fontColor(this.p().mutedForeground)
+          Button('↑')
+            .fontSize(14)
+            .fontColor(this.p().foreground)
+            .backgroundColor(this.p().secondary)
+            .width(30)
+            .height(30)
+            .borderRadius(15)
+            .enabled(this.findTotal > 0)
+            .onClick(() => {
+              this.findStep(-1);
+            })
+          Button('↓')
+            .fontSize(14)
+            .fontColor(this.p().foreground)
+            .backgroundColor(this.p().secondary)
+            .width(30)
+            .height(30)
+            .borderRadius(15)
+            .enabled(this.findTotal > 0)
+            .onClick(() => {
+              this.findStep(1);
+            })
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
+        .padding({ left: 16, right: 16, bottom: 6 })
+        if (this.findTotal === 0 && this.findQuery.trim().length > 0 && this.hasChat() && this.chat()!.hasOlder()) {
+          Button('Search earlier messages')
+            .fontSize(12)
+            .fontColor(this.p().primary)
+            .backgroundColor(this.p().secondary)
+            .height(30)
+            .borderRadius(15)
+            .enabled(!this.chat()!.loadingOlder)
+            .margin({ left: 16, bottom: 6 })
+            .onClick(() => {
+              this.findOlder();
+            })
+        }
+      }
 
       if (this.hasChat() && this.chat()!.queued.length > 0) {
         Text(String(this.chat()!.queued.length) + ' queued')
@@ -513,6 +932,50 @@ export struct AgentPaneView {
                 .width('100%')
                 .justifyContent(FlexAlign.Center)
                 .padding({ top: 8, bottom: 4 })
+              }
+            }
+            if (this.hasChat() && this.chat()!.todos.length > 0) {
+              ListItem() {
+                Column() {
+                  Row() {
+                    Text('Plan')
+                      .fontSize(12)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.p().mutedForeground)
+                      .layoutWeight(1)
+                    Text(this.todosOpen ? 'Hide' : 'Show')
+                      .fontSize(12)
+                      .fontColor(this.p().primary)
+                      .onClick(() => {
+                        this.todosOpen = !this.todosOpen;
+                      })
+                  }
+                  .width('100%')
+                  if (this.todosOpen) {
+                    ForEach(this.chat()!.todos, (todo: HerdrTodo) => {
+                      Row() {
+                        Text(todo.status === 'completed' ? '✓' : todo.status === 'in_progress' ? '▸' : '○')
+                          .fontSize(13)
+                          .fontColor(this.todoDot(todo.status))
+                          .width(20)
+                        Text(todo.status === 'in_progress' && todo.activeForm !== null && todo.activeForm.length > 0 ?
+                          todo.activeForm : todo.content)
+                          .fontSize(13)
+                          .fontColor(todo.status === 'completed' ? this.p().mutedForeground : this.p().foreground)
+                          .layoutWeight(1)
+                      }
+                      .width('100%')
+                      .alignItems(VerticalAlign.Top)
+                      .padding({ top: 3, bottom: 3 })
+                    }, (todo: HerdrTodo) => todo.content + ':' + todo.status)
+                  }
+                }
+                .width('94%')
+                .padding(11)
+                .backgroundColor(this.p().cardSoft)
+                .borderRadius(14)
+                .alignItems(HorizontalAlign.Start)
+                .margin({ top: 6, bottom: 6 })
               }
             }
             ForEach(this.chat() === null ? [] : this.chat()!.items, (item: HerdrChatItem) => {
@@ -565,6 +1028,12 @@ export struct AgentPaneView {
                   .padding(11)
                   .backgroundColor(this.bubble(item.kind))
                   .borderRadius(16)
+                  .gesture(LongPressGesture({ duration: 450 })
+                    .onAction(() => {
+                      if (item.kind === HerdrChatKind.User && !item.queued) {
+                        this.openTakeBack(item.id);
+                      }
+                    }))
                 }
                 .width('100%')
                 .alignItems(this.rowAlignment(item.kind))
@@ -637,10 +1106,174 @@ export struct AgentPaneView {
               }
             })
           }
+
+          // Take-back sheet: how the session can go back before the message.
+          if (this.takeBackId.length > 0) {
+            Column({ space: 10 }) {
+              Text('Take back')
+                .fontSize(15)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.p().foreground)
+              Text(this.rewindBusy ? 'Asking the computer…' :
+                (this.rewind !== null && this.rewind.supported ?
+                  'The session goes back to before this message.' :
+                  'This session can’t go back.'))
+                .fontSize(12)
+                .fontColor(this.p().mutedForeground)
+              if (!this.rewindBusy && this.rewind !== null && this.rewind.supported) {
+                Row({ space: 8 }) {
+                  if (this.takeBackPoint() !== null && this.takeBackPoint()!.modes.indexOf('both') >= 0) {
+                    Button('Everything')
+                      .fontSize(12)
+                      .fontColor(this.p().primaryForeground)
+                      .backgroundColor(this.p().primary)
+                      .height(34)
+                      .onClick(() => {
+                        this.takeBack('both');
+                      })
+                  }
+                  if (this.takeBackPoint() !== null && this.takeBackPoint()!.modes.indexOf('conversation') >= 0) {
+                    Button('Conversation only')
+                      .fontSize(12)
+                      .fontColor(this.p().foreground)
+                      .backgroundColor(this.p().secondary)
+                      .height(34)
+                      .onClick(() => {
+                        this.takeBack('conversation');
+                      })
+                  }
+                  if (this.takeBackPoint() !== null && this.takeBackPoint()!.modes.indexOf('code') >= 0) {
+                    Button('Code only')
+                      .fontSize(12)
+                      .fontColor(this.p().foreground)
+                      .backgroundColor(this.p().secondary)
+                      .height(34)
+                      .onClick(() => {
+                        this.takeBack('code');
+                      })
+                  }
+                }
+              }
+              Button('Cancel')
+                .fontSize(12)
+                .fontColor(this.p().mutedForeground)
+                .backgroundColor(Color.Transparent)
+                .height(30)
+                .onClick(() => {
+                  this.takeBackId = '';
+                })
+            }
+            .alignItems(HorizontalAlign.Center)
+            .width('82%')
+            .padding(16)
+            .backgroundColor(this.p().popover)
+            .borderRadius(18)
+            .border({ width: 0.5, color: this.p().border })
+            .shadow({ radius: 18, color: '#33000000', offsetY: 6 })
+          }
         }
       }
       .width('100%')
       .layoutWeight(1)
+
+      if (this.needsInput()) {
+        Column({ space: 8 }) {
+          Row() {
+            Text('The agent needs your input')
+              .fontSize(12)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.p().statusWaiting)
+              .layoutWeight(1)
+            if (this.prompt !== null && this.prompt.options.length > 0) {
+              Text(this.questionBusy ? 'Sending…' : 'Skip')
+                .fontSize(12)
+                .fontColor(this.p().mutedForeground)
+                .onClick(() => {
+                  this.skipQuestion();
+                })
+            }
+          }
+          .width('100%')
+          if (this.prompt !== null && this.prompt.options.length > 0) {
+            ForEach(this.prompt.options, (option: PromptOption, index: number) => {
+              Button(option.selected ? '▸ ' + option.number + '. ' + option.label :
+                option.number + '. ' + option.label)
+                .fontSize(13)
+                .fontColor(this.p().foreground)
+                .backgroundColor(this.p().secondary)
+                .width('100%')
+                .height(36)
+                .borderRadius(10)
+                .enabled(!this.questionBusy)
+                .margin({ top: 2 })
+                .onClick(() => {
+                  this.answer(index + 1, null, this.prompt !== null && this.prompt.submitLabel !== null);
+                })
+            }, (option: PromptOption) => option.number + ':' + option.label + ':' + String(option.selected))
+          } else {
+            Row({ space: 8 }) {
+              TextInput({ text: this.answerText, placeholder: 'Your answer…' })
+                .layoutWeight(1)
+                .height(36)
+                .fontSize(13)
+                .fontColor(this.p().foreground)
+                .placeholderColor(this.p().mutedForeground)
+                .backgroundColor(this.p().composer)
+                .borderRadius(10)
+                .onChange((value: string) => {
+                  this.answerText = value;
+                })
+              Button(this.questionBusy ? '…' : 'Send')
+                .fontSize(12)
+                .fontColor(this.answerText.trim().length > 0 && !this.questionBusy ?
+                  this.p().primaryForeground : this.p().mutedForeground)
+                .backgroundColor(this.answerText.trim().length > 0 && !this.questionBusy ?
+                  this.p().primary : this.p().secondary)
+                .height(36)
+                .borderRadius(10)
+                .enabled(this.answerText.trim().length > 0 && !this.questionBusy)
+                .onClick(() => {
+                  this.answer(null, this.answerText.trim(), false);
+                })
+            }
+            .width('100%')
+          }
+        }
+        .width('100%')
+        .padding({ left: 16, right: 16, top: 8, bottom: 4 })
+        .border({ width: { top: 0.5 }, color: this.p().border })
+      }
+
+      if (this.commandMatches().length > 0) {
+        Column() {
+          ForEach(this.commandMatches(), (row: CommandRow) => {
+            Row() {
+              Text('/' + row.name)
+                .fontSize(13)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.p().foreground)
+              Text(row.description)
+                .fontSize(11)
+                .fontColor(this.p().mutedForeground)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .margin({ left: 8 })
+                .layoutWeight(1)
+            }
+            .width('100%')
+            .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+            .onClick(() => {
+              this.insertCommand(row.name);
+            })
+          }, (row: CommandRow) => row.name)
+        }
+        .width('calc(100% - 32px)')
+        .backgroundColor(this.p().popover)
+        .borderRadius(12)
+        .border({ width: 0.5, color: this.p().border })
+        .shadow({ radius: 12, color: '#22000000', offsetY: 4 })
+        .margin({ left: 16, right: 16, bottom: 4 })
+      }
 
       Row({ space: 8 }) {
         TextArea({ text: this.draft, placeholder: 'Message the agent…' })
@@ -654,6 +1287,7 @@ export struct AgentPaneView {
           .padding({ left: 12, right: 12, top: 9, bottom: 9 })
           .onChange((value: string) => {
             this.draft = value;
+            this.loadCommands();
           })
         Button('Send')
           .fontSize(13)
@@ -671,6 +1305,10 @@ export struct AgentPaneView {
       .width('100%')
       .alignItems(VerticalAlign.Bottom)
       .padding({ left: 16, right: 16, top: 8, bottom: 16 })
+        }
+        .width('100%')
+        .layoutWeight(1)
+      }
     }
     .width('100%')
     .height('100%')

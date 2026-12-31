@@ -11,6 +11,7 @@ import {
   HerdrSocket,
   HerdrStatus
 } from './HerdrModels';
+import { parsePrompt, PendingPrompt } from './Prompt';
 
 export class HerdrApiError extends Error {
   code: string;
@@ -177,6 +178,253 @@ export class HerdrModel {
     await this.rpc('pane.send_keys', J.vObj(params), true);
   }
 
+  private async restGet(path: string): Promise<J | null> {
+    const response = await this.backend.get(path);
+    const json = response.json();
+    if (json === null) {
+      return null;
+    }
+    const error = json.get('error');
+    if (error !== null && error.isObj()) {
+      throw new HerdrApiError(error.str('message') ?? 'herdr error', error.str('code') ?? '');
+    }
+    return json;
+  }
+
+  private async restPost(path: string, body: J): Promise<J | null> {
+    const response = await this.backend.post(path, body);
+    const json = response.json();
+    if (json === null) {
+      return null;
+    }
+    const error = json.get('error');
+    if (error !== null && error.isObj()) {
+      throw new HerdrApiError(error.str('message') ?? 'herdr error', error.str('code') ?? '');
+    }
+    return json;
+  }
+
+  private async restPut(path: string, body: J): Promise<J | null> {
+    const response = await this.backend.put(path, body);
+    const json = response.json();
+    if (json === null) {
+      return null;
+    }
+    const error = json.get('error');
+    if (error !== null && error.isObj()) {
+      throw new HerdrApiError(error.str('message') ?? 'herdr error', error.str('code') ?? '');
+    }
+    return json;
+  }
+
+  private async restDelete(path: string): Promise<J | null> {
+    const response = await this.backend.del(path);
+    const json = response.json();
+    if (json === null) {
+      return null;
+    }
+    const error = json.get('error');
+    if (error !== null && error.isObj()) {
+      throw new HerdrApiError(error.str('message') ?? 'herdr error', error.str('code') ?? '');
+    }
+    return json;
+  }
+
+  /** The agent's slash commands and skills on the computer, for the
+   *  composer's "/" list (`listAgentCommands`). */
+  async commands(paneID: string, agent: string): Promise<J | null> {
+    return this.restGet('/api/herdr/commands?agent=' + encodeQueryComponent(agent) + '&pane=' +
+      encodeQueryComponent(paneID));
+  }
+
+  /** Starts an agent on the computer (`launchRequest`): the launched
+   *  pane's id, or an error object. */
+  async launch(params: J): Promise<J | null> {
+    return this.restPost('/api/herdr/launch', params);
+  }
+
+  /** Restarts a pane's agent, then sends `thenPrompt` when given. */
+  async restartAgent(paneID: string, thenPrompt: string | null, permissionMode: string | null): Promise<J | null> {
+    const body = new Map<string, J>();
+    body.set('pane_id', J.vStr(paneID));
+    if (thenPrompt !== null && thenPrompt.trim().length > 0) {
+      body.set('then_prompt', J.vStr(thenPrompt.trim()));
+    }
+    if (permissionMode !== null) {
+      body.set('permission_mode', J.vStr(permissionMode));
+    }
+    return this.restPost('/api/herdr/restart-agent', J.vObj(body));
+  }
+
+  /** Switches the pane's permission mode (ask / bypass). */
+  async setPermissionMode(paneID: string, mode: string): Promise<J | null> {
+    const body = new Map<string, J>();
+    body.set('pane_id', J.vStr(paneID));
+    body.set('mode', J.vStr(mode));
+    return this.restPost('/api/herdr/permission-mode', J.vObj(body));
+  }
+
+  /** Puts a pane's agent to sleep / wakes it again. */
+  async sleepPane(paneID: string): Promise<J | null> {
+    const body = new Map<string, J>();
+    body.set('pane', J.vStr(paneID));
+    return this.restPost('/api/herdr/sleep', J.vObj(body));
+  }
+
+  async wakePane(paneID: string): Promise<J | null> {
+    const body = new Map<string, J>();
+    body.set('pane', J.vStr(paneID));
+    return this.restPost('/api/herdr/wake', J.vObj(body));
+  }
+
+  /** Archives a chat by hand, or opens an archived one again. */
+  async archivePane(paneID: string): Promise<J | null> {
+    const body = new Map<string, J>();
+    body.set('pane', J.vStr(paneID));
+    return this.restPost('/api/herdr/archive', J.vObj(body));
+  }
+
+  async deletePane(paneID: string): Promise<J | null> {
+    const body = new Map<string, J>();
+    body.set('pane', J.vStr(paneID));
+    return this.restPost('/api/herdr/delete', J.vObj(body));
+  }
+
+  async reopenArchive(id: string): Promise<J | null> {
+    const body = new Map<string, J>();
+    body.set('id', J.vStr(id));
+    return this.restPost('/api/herdr/archive/reopen', J.vObj(body));
+  }
+
+  async archives(): Promise<J | null> {
+    return this.restGet('/api/herdr/archive');
+  }
+
+  /** The archive chat's page (`/api/herdr/archive/chat`). */
+  async archiveChat(id: string, before: number | null, limit: number): Promise<J | null> {
+    let path = '/api/herdr/archive/chat?id=' + encodeQueryComponent(id) + '&limit=' + String(limit);
+    if (before !== null && before >= 0) {
+      path += '&before=' + String(before);
+    }
+    return this.restGet(path);
+  }
+
+  /** Pinned tabs and workspaces; `pinned` false unpins. */
+  async pins(): Promise<J | null> {
+    return this.restGet('/api/herdr/pins');
+  }
+
+  async setPins(tabs: string[] | null, pinned: boolean): Promise<J | null> {
+    const body = new Map<string, J>();
+    if (tabs !== null) {
+      const list: J[] = [];
+      for (const tab of tabs) {
+        list.push(J.vStr(tab));
+      }
+      body.set('tabs', J.vArr(list));
+    }
+    body.set('pinned', J.vBool(pinned));
+    return this.restPut('/api/herdr/pins', J.vObj(body));
+  }
+
+  /** Thread groups on the computer; `groups` replaces the list. */
+  async groups(): Promise<J | null> {
+    return this.restGet('/api/herdr/groups');
+  }
+
+  /** Tabs set aside for later; `tabs` maps a tab id to its wake time. */
+  async later(): Promise<J | null> {
+    return this.restGet('/api/herdr/later');
+  }
+
+  async setLater(tabs: J): Promise<J | null> {
+    const body = new Map<string, J>();
+    body.set('tabs', tabs);
+    return this.restPut('/api/herdr/later', J.vObj(body));
+  }
+
+  /** Mutes (workspace- or tab-wide) on the computer. */
+  async mutes(): Promise<J | null> {
+    return this.restGet('/api/herdr/mutes');
+  }
+
+  async setMute(workspace: string | null, tab: string | null, muted: boolean): Promise<J | null> {
+    const body = new Map<string, J>();
+    if (workspace !== null) {
+      body.set('workspace', J.vStr(workspace));
+    }
+    if (tab !== null) {
+      body.set('tab', J.vStr(tab));
+    }
+    body.set('muted', J.vBool(muted));
+    return this.restPut('/api/herdr/mutes', J.vObj(body));
+  }
+
+  /** The pane's scheduled send, or null when none waits. */
+  async scheduledSend(paneID: string): Promise<J | null> {
+    const json = await this.restGet('/api/herdr/scheduled-send?pane_id=' + encodeQueryComponent(paneID));
+    return json === null ? null : json.get('result');
+  }
+
+  async setScheduledSend(paneID: string, text: string, atMs: number): Promise<J | null> {
+    const body = new Map<string, J>();
+    body.set('pane_id', J.vStr(paneID));
+    body.set('text', J.vStr(text));
+    body.set('at', J.vNum(atMs));
+    const json = await this.restPut('/api/herdr/scheduled-send', J.vObj(body));
+    return json === null ? null : json.get('result');
+  }
+
+  async cancelScheduledSend(paneID: string): Promise<boolean> {
+    const json = await this.restDelete('/api/herdr/scheduled-send?pane_id=' + encodeQueryComponent(paneID));
+    return json !== null && (json.bool('cancelled') ?? false);
+  }
+
+  /** Schedules the pane's agent to resume at a time (`schedule-resume`). */
+  async scheduleResume(paneID: string, atMs: number, prompt: string | null): Promise<J | null> {
+    const body = new Map<string, J>();
+    body.set('pane', J.vStr(paneID));
+    body.set('at', J.vNum(atMs));
+    if (prompt !== null && prompt.trim().length > 0) {
+      body.set('prompt', J.vStr(prompt.trim()));
+    }
+    return this.restPost('/api/herdr/schedule-resume', J.vObj(body));
+  }
+
+  async cancelResume(paneID: string): Promise<J | null> {
+    const body = new Map<string, J>();
+    body.set('pane', J.vStr(paneID));
+    return this.restPost('/api/herdr/cancel-resume', J.vObj(body));
+  }
+
+  /** The agents a new tab can start on the computer. */
+  async agentsInstalled(): Promise<J | null> {
+    return this.restGet('/api/herdr/agents');
+  }
+
+  /** The folder a pane works in, browsed for the dock's files. */
+  async dirs(path: string): Promise<J | null> {
+    return this.restGet('/api/herdr/dirs?path=' + encodeQueryComponent(path));
+  }
+
+  /** The pull request each agent's folder is on, by pane id. */
+  async prs(): Promise<J | null> {
+    return this.restGet('/api/herdr/prs');
+  }
+
+  /** One folder of the pane's working directory, for the dock's files
+   *  (`dir` empty: the root). */
+  async paneFiles(paneID: string, dir: string): Promise<J | null> {
+    return this.restGet('/api/herdr/files?pane=' + encodeQueryComponent(paneID) +
+      '&showHiddenFiles=false&dir=' + encodeQueryComponent(dir));
+  }
+
+  /** A text file of the pane's folder, as the dock's viewer reads it. */
+  async paneFileContent(paneID: string, path: string): Promise<J | null> {
+    return this.restGet('/api/herdr/files/content?pane=' + encodeQueryComponent(paneID) +
+      '&path=' + encodeQueryComponent(path) + '&maxBytes=400000');
+  }
+
   private wait(ms: number): Promise<void> {
     return new Promise<void>((resolve) => {
       setTimeout(resolve, ms);
@@ -296,6 +544,127 @@ export class HerdrChatPage {
 /** A message sent in a herdr chat, as `/api/herdr/chat/turns` lists every
  *  one of the session for the rail: the id its chat item has and its text
  *  cut to 400 characters, as Android's HerdrChatTurn reads it. */
+/** A step of the session's plan, as `/api/herdr/chat` and its WS frame
+ *  list it (transcript.ts HerdrTodoItem). */
+export class HerdrTodo {
+  content: string = '';
+  status: string = 'pending';
+  activeForm: string | null = null;
+
+  static parse(json: J | null): HerdrTodo | null {
+    if (json === null || !json.isObj()) {
+      return null;
+    }
+    const content = json.str('content');
+    if (content === null || content.length === 0) {
+      return null;
+    }
+    const out = new HerdrTodo();
+    out.content = content;
+    const status = json.str('status');
+    out.status = status === 'in_progress' || status === 'completed' ? status : 'pending';
+    out.activeForm = json.str('activeForm');
+    return out;
+  }
+
+  static list(json: J | null): HerdrTodo[] {
+    const out: HerdrTodo[] = [];
+    const items = json === null ? null : json.asArray();
+    if (items !== null) {
+      for (const item of items) {
+        const value = HerdrTodo.parse(item);
+        if (value !== null) {
+          out.push(value);
+        }
+      }
+    }
+    return out;
+  }
+}
+
+/** What the session runs on, as the computer reads it from the transcript
+ *  (`readAgentSettings`): the model, its effort, and the permission mode. */
+export class HerdrPaneSettings {
+  model: string | null = null;
+  effort: string | null = null;
+  modelProvider: string | null = null;
+  permissionMode: string | null = null;
+  contextTokens: number | null = null;
+
+  static parse(json: J | null): HerdrPaneSettings | null {
+    if (json === null || !json.isObj()) {
+      return null;
+    }
+    const out = new HerdrPaneSettings();
+    out.model = json.str('model');
+    out.effort = json.str('effort');
+    out.modelProvider = json.str('modelProvider');
+    out.permissionMode = json.str('permissionMode');
+    const tokens = json.num('contextTokens');
+    out.contextTokens = tokens === null ? null : Math.trunc(tokens);
+    return out;
+  }
+}
+
+/** One rewind point: the user's message to go back before, and the modes
+ *  the session supports there. */
+export class HerdrRewindPoint {
+  id: string = '';
+  text: string = '';
+  time: number = 0;
+  code: boolean = false;
+  modes: string[] = [];
+
+  static parse(json: J): HerdrRewindPoint | null {
+    const id = json.str('id');
+    if (id === null || id.length === 0) {
+      return null;
+    }
+    const out = new HerdrRewindPoint();
+    out.id = id;
+    out.text = json.str('text') ?? '';
+    out.time = parseIsoOr(json.str('time'));
+    out.code = json.bool('code') ?? false;
+    const modes = json.arr('modes');
+    if (modes !== null) {
+      for (const mode of modes) {
+        const text = mode.asString();
+        if (text !== null) {
+          out.modes.push(text);
+        }
+      }
+    }
+    return out;
+  }
+}
+
+export class HerdrRewindInfo {
+  supported: boolean = false;
+  conversation: boolean = false;
+  code: boolean = false;
+  points: HerdrRewindPoint[] = [];
+
+  static parse(json: J | null): HerdrRewindInfo {
+    const out = new HerdrRewindInfo();
+    if (json === null || !json.isObj()) {
+      return out;
+    }
+    out.supported = json.bool('supported') ?? false;
+    out.conversation = json.bool('conversation') ?? false;
+    out.code = json.bool('code') ?? false;
+    const points = json.arr('points');
+    if (points !== null) {
+      for (const point of points) {
+        const value = HerdrRewindPoint.parse(point);
+        if (value !== null) {
+          out.points.push(value);
+        }
+      }
+    }
+    return out;
+  }
+}
+
 export class HerdrChatTurn {
   id: string = '';
   text: string = '';
@@ -382,6 +751,11 @@ export class AgentChatModel {
   turns: HerdrChatTurn[] | null = null;
   turnsKey: string = '';
   busyTurns: boolean = false;
+  /** The session's latest plan, from the page and its WS frame. */
+  todos: HerdrTodo[] = [];
+  /** What the session runs on, from the page's `settings`. */
+  settings: HerdrPaneSettings | null = null;
+  settingsTick: number = 0;
   private start = 0;
   private end = 0;
   private mustReplace = true;
@@ -662,6 +1036,8 @@ export class AgentChatModel {
         this.olderCount = 0;
         this.turns = null;
         this.turnsKey = '';
+        this.todos = [];
+        this.settings = null;
         this.mustReplace = false;
         this.mergeItems(page.items);
       } else {
@@ -670,6 +1046,9 @@ export class AgentChatModel {
       }
       const queuedRaw = json === null ? null : json.get('queued');
       this.queued = HerdrQueuedMessage.list(queuedRaw);
+      this.todos = HerdrTodo.list(json === null ? null : json.get('todos'));
+      this.settings = HerdrPaneSettings.parse(json === null ? null : json.get('settings'));
+      this.settingsTick++;
       this.pruneSending();
       this.phase = 'ready';
       this.errorCode = '';
@@ -711,6 +1090,8 @@ export class AgentChatModel {
     this.olderCount = 0;
     this.turns = null;
     this.turnsKey = '';
+    this.todos = [];
+    this.settings = null;
     this.generation++;
   }
 
@@ -812,6 +1193,11 @@ export class AgentChatModel {
       notify();
       return true;
     }
+    if (kind === 'todos') {
+      this.todos = HerdrTodo.list(message.get('todos'));
+      notify();
+      return true;
+    }
     if (kind === 'session_changed') {
       this.mustReplace = true;
       this.channelAlive = false;
@@ -855,6 +1241,66 @@ export class AgentChatModel {
     } catch (e) {
       return false;
     }
+  }
+
+  /** Whether going back before a message is supported here, and the modes
+   *  each point offers (`/api/herdr/rewind/points`). */
+  async rewindPoints(): Promise<HerdrRewindInfo> {
+    const response = await this.backend.get('/api/herdr/rewind/points?pane=' +
+      encodeQueryComponent(this.paneID));
+    return HerdrRewindInfo.parse(response.json());
+  }
+
+  /** Rewinds the session to before one of the user's messages
+   *  (`mode`: both, conversation, or code only). */
+  async takeBack(messageId: string, mode: string): Promise<boolean> {
+    const body = new Map<string, J>();
+    body.set('pane_id', J.vStr(this.paneID));
+    body.set('message_id', J.vStr(messageId));
+    body.set('mode', J.vStr(mode));
+    const response = await this.backend.post('/api/herdr/rewind', J.vObj(body));
+    const json = response.json();
+    return json !== null && json.get('error') === null;
+  }
+
+  /** The question waiting on the pane's screen, parsed off its text
+   *  (`pane.read`), or null when none waits. */
+  async readPrompt(): Promise<PendingPrompt | null> {
+    const params = new Map<string, J>();
+    params.set('pane_id', J.vStr(this.paneID));
+    params.set('source', J.vStr('visible'));
+    params.set('format', J.vStr('text'));
+    const result = await this.agents.rpc('pane.read', J.vObj(params));
+    const read = result.get('read');
+    const text = read === null ? null : read.str('text');
+    if (text === null || text.length === 0) {
+      return null;
+    }
+    return parsePrompt(text);
+  }
+
+  /** Answers what waits on the screen: an option by its number (1-based),
+   *  or the user's own words, submitted (`/api/herdr/answer`). Returns the
+   *  question that waits now, if any. */
+  async answer(option: number | null, text: string | null, submit: boolean): Promise<PendingPrompt | null> {
+    const body = new Map<string, J>();
+    body.set('pane', J.vStr(this.paneID));
+    if (option !== null) {
+      body.set('option', J.vNum(option));
+    }
+    if (text !== null) {
+      body.set('text', J.vStr(text));
+    }
+    if (submit) {
+      body.set('submit', J.vBool(true));
+    }
+    const response = await this.backend.post('/api/herdr/answer', J.vObj(body));
+    const json = response.json();
+    if (json === null) {
+      return null;
+    }
+    // What waits now, if anything: a multiple-choice question stays until Submit.
+    return this.readPrompt();
   }
 
   private wait(ms: number): Promise<void> {

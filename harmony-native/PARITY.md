@@ -32,6 +32,24 @@ The first parity wave adds:
   — every message the session sent as a tick, the one being read lit, a
   page of ticks at rest on long chats, hold-and-drag with a message card,
   and release-to-jump, as on Android.
+- The pane chat completed: the session's plan (`todos`, page and WS frame)
+  as a collapsible card; the model, effort, and permission mode from the
+  page's `settings` in its header; a question banner when the pane is
+  blocked or a question tool waits, with the screen's numbered choices
+  (a compact port of the desktop's `parsePrompt`) answered through
+  `/api/herdr/answer`, free text, or skip; prompt take-back by long-pressing
+  your own message (`/api/herdr/rewind/points` then `/api/herdr/rewind`,
+  with the modes that point offers); find in the conversation with
+  match stepping and earlier pages; and the agent's slash commands and
+  skills off `/api/herdr/commands` as a "/" list over the composer.
+- The pane's dock: the folder's files browsed one directory at a time
+  (`/api/herdr/files`, text files through `/api/herdr/files/content`), and
+  the pane's screen as text (`pane.read`).
+- Agents home controls: a new agent chat launched on the computer
+  (`/api/herdr/launch`, agent and workspace picked, first prompt), a tab's
+  menu (pin, mute, sleep/wake, restart, permission mode ask/auto, archive),
+  and the archive list opened again (`/api/herdr/archive`,
+  `/api/herdr/archive/reopen`).
 
 The API fields and endpoints mirror Android and `alma-server`:
 `PUT/DELETE /api/threads/:id/scheduled-send`,
@@ -62,8 +80,11 @@ are not counted as missing parity in the current wave.
 Agents/herdr now has its first usable surface. It is not full parity yet.
 Remaining phases are:
 
-1. Full tool rendering, todos, settings/model/effort display, approvals and
-   questions in the pane, prompt take-back, and herdr find.
+1. Todos are read but not yet editable; the dock has files and the screen
+   but not git changes, outputs, browser, or simulator; boards, PRs,
+   goals/keep-going, scheduled resume, worktree settings, subagent
+   transcripts, and per-tool rich rendering (diffs, images in results) are
+   still to port.
 2. Launch settings, permissions, goals, scheduled sends, and restart.
 3. Dock surfaces: files, changes, Git, terminal, outputs, and simulator.
 4. Organization: pins, groups, later, snooze, archives, boards, PRs, and

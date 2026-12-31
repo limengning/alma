@@ -102,3 +102,38 @@ test("herdr pane chat pages older history and drives the turn rail", () => {
     expect(rail).toContain("REST_TICKS = 21");
     expect(rail).toContain("fingers[0].localY");
 });
+
+test("herdr pane completes the chat: todos, settings, questions, take-back, find, dock", () => {
+    const herdr = source("entry/src/main/ets/core/herdr/HerdrModel.ets");
+    const prompt = source("entry/src/main/ets/core/herdr/Prompt.ets");
+    const pane = source("entry/src/main/ets/ui/AgentPaneView.ets");
+    const dock = source("entry/src/main/ets/ui/AgentDockView.ets");
+    const home = source("entry/src/main/ets/ui/AgentsHomeView.ets");
+    expect(herdr).toContain("HerdrTodo.list(json === null ? null : json.get('todos'))");
+    expect(herdr).toContain("HerdrPaneSettings.parse(json === null ? null : json.get('settings'))");
+    expect(herdr).toContain("'/api/herdr/rewind/points?pane='");
+    expect(herdr).toContain("body.set('message_id', J.vStr(messageId))");
+    expect(herdr).toContain("'/api/herdr/answer'");
+    expect(herdr).toContain("'pane.read'");
+    expect(herdr).toContain("'/api/herdr/files?pane='");
+    expect(herdr).toContain("'/api/herdr/files/content?pane='");
+    expect(herdr).toContain("'/api/herdr/launch'");
+    expect(herdr).toContain("'/api/herdr/permission-mode'");
+    expect(herdr).toContain("'/api/herdr/restart-agent'");
+    expect(herdr).toContain("'/api/herdr/sleep'");
+    expect(herdr).toContain("'/api/herdr/archive'");
+    expect(herdr).toContain("'/api/herdr/scheduled-send'");
+    expect(prompt).toContain("export function parsePrompt(screen: string): PendingPrompt | null");
+    expect(prompt).toContain("trustChoice");
+    expect(pane).toContain("chat.readPrompt()");
+    expect(pane).toContain("The agent needs your input");
+    expect(pane).toContain("takeBack(id, mode)");
+    expect(pane).toContain("runFind()");
+    expect(pane).toContain("AgentDockView({ paneId: this.paneId");
+    expect(pane).toContain("'/'");
+    expect(dock).toContain("agents.paneFiles(this.paneId, this.dir)");
+    expect(home).toContain("agents.launch(J.vObj(body))");
+    expect(home).toContain("agents.setPermissionMode(paneId, mode)");
+    expect(home).toContain("agents.archivePane(paneId)");
+    expect(home).toContain("agents.setPins([tabId], pinned)");
+});
