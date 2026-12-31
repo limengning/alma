@@ -1,4 +1,6 @@
 import { AppModel } from '../core/AppModel';
+import { AgentPaneView } from '../ui/AgentPaneView';
+import { AgentsHomeView } from '../ui/AgentsHomeView';
 import { ChatView } from '../ui/ChatView';
 import { ImageViewer } from '../ui/ImageViewer';
 import { InAppBrowser } from '../ui/InAppBrowser';
@@ -44,6 +46,12 @@ struct Index {
     }
     if (this.app.settingsOpen) {
       return 'settings';
+    }
+    if (this.app.agentPaneId !== null) {
+      return 'agent-pane';
+    }
+    if (this.app.agentsOpen) {
+      return 'agents';
     }
     if (this.app.openThreadId !== null) {
       return 'chat';
@@ -103,6 +111,14 @@ struct Index {
       this.app.closeSettings();
       return true;
     }
+    if (this.app.agentPaneId !== null) {
+      this.app.closeAgentPane();
+      return true;
+    }
+    if (this.app.agentsOpen) {
+      this.app.closeAgents();
+      return true;
+    }
     if (this.app.archivedOpen) {
       this.app.closeArchived();
       return true;
@@ -118,6 +134,10 @@ struct Index {
     Stack() {
       if (this.viewName() === 'pairing') {
         PairingView()
+      } else if (this.viewName() === 'agent-pane') {
+        AgentPaneView({ paneId: this.app.agentPaneId ?? '' })
+      } else if (this.viewName() === 'agents') {
+        AgentsHomeView()
       } else if (this.viewName() === 'settings') {
         SettingsView()
       } else if (this.viewName() === 'chat') {

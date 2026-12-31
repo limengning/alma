@@ -9,7 +9,8 @@ import { AlmaAPI, AppSettings, ContextUsage } from './AlmaAPI';
 import { ActivityFolding, FoldChange } from './ActivityFolding';
 import { ComposerDrafts } from './ComposerDrafts';
 import { HandoffSocket, PendingApproval, PendingQuestion, QuestionAnswer } from './Handoff';
-import { ChatMessage, ChatThread, MessageRole, ModelInfo, ThreadLabel, Workspace, collapseWhitespace } from './Models';
+import { ChatMessage, ChatThread, MessageRole, ModelInfo, ScheduledSend, ThreadLabel, Workspace, collapseWhitespace } from './Models';
+import { AgentChatModel, HerdrModel } from './herdr/HerdrModel';
 import { LocalNotify } from './LocalNotify';
 import { ThreadCache } from './ThreadCache';
 import { ThreadEvent, ThreadSocket } from './ThreadSocket';
@@ -82,6 +83,8 @@ export class AppModel implements ThreadHost {
   openThreadId: string | null = null;
   settingsOpen: boolean = false;
   archivedOpen: boolean = false;
+  agentsOpen: boolean = false;
+  agentPaneId: string | null = null;
   pairingNotice: string | null = null;
   generalNotice: string | null = null;
   systemDark: boolean = false;
@@ -126,6 +129,8 @@ export class AppModel implements ThreadHost {
   private offlineTimer: number = -1;
   private questionSocket: HandoffSocket | null = null;
   private approvalSocket: HandoffSocket | null = null;
+  agents: HerdrModel | null = null;
+  private agentChatModels: Map<string, AgentChatModel> = new Map<string, AgentChatModel>();
 
   private constructor() {
     this.init();
@@ -540,6 +545,11 @@ export class AppModel implements ThreadHost {
       this.approvalSocket.stop();
       this.approvalSocket = null;
     }
+    if (this.agents !== null) {
+      this.agents.stop();
+      this.agents = null;
+    }
+    this.agentChatModels.clear();
     this.pendingQuestions = [];
     this.pendingApprovals = [];
     this.generatingIdsCurrent = false;
@@ -574,6 +584,11 @@ export class AppModel implements ThreadHost {
     this.api = api;
     this.socket = s;
     this.status = new ConnectionStatus('connecting', '');
+    const agents = new HerdrModel(b);
+    this.agents = agents;
+    agents.setListener(() => {
+      this.notify();
+    });
     const questions = new HandoffSocket(b, '/ws/handoff/user-questions');
     const approvals = new HandoffSocket(b, '/ws/handoff/tool-approvals');
     this.questionSocket = questions;
@@ -589,6 +604,7 @@ export class AppModel implements ThreadHost {
       this.handle(e);
     });
     s.start();
+    agents.start();
     questions.start();
     approvals.start();
     if (!this.threadsLoaded && this.threads.length === 0) {
@@ -847,6 +863,9 @@ export class AppModel implements ThreadHost {
       s.redialNow();
       s.kick().catch((e: Error) => {
       });
+    }
+    if (this.agents !== null) {
+      this.agents.redialNow();
     }
     const api = this.api;
     const b = this.backend;
@@ -1165,6 +1184,65 @@ export class AppModel implements ThreadHost {
 
   closeArchived(): void {
     this.archivedOpen = false;
+    this.notify();
+  }
+
+  openAgents(): void {
+    this.agentsOpen = true;
+    this.notify();
+  }
+
+  closeAgents(): void {
+    this.agentsOpen = false;
+    this.notify();
+  }
+
+  agentChatModel(id: string): AgentChatModel | null {
+    const agents = this.agents;
+    if (agents === null) {
+      return null;
+    }
+    let model = this.agentChatModels.get(id);
+    if (model === undefined) {
+      model = new AgentChatModel(id, agents);
+      this.agentChatModels.set(id, model);
+    }
+    return model;
+  }
+
+  private startAgentChat(model: AgentChatModel): void {
+    model.startOver();
+    model.run(() => {
+      this.notify();
+    }).catch((e: Error) => {
+    });
+  }
+
+  openAgentPane(id: string): void {
+    const model = this.agentChatModel(id);
+    if (model === null) {
+      return;
+    }
+    if (this.agentPaneId !== null && this.agentPaneId !== id) {
+      const old = this.agentChatModels.get(this.agentPaneId);
+      if (old !== undefined) {
+        old.startOver();
+      }
+    }
+    this.agentPaneId = id;
+    this.agentsOpen = false;
+    this.startAgentChat(model);
+    this.notify();
+  }
+
+  closeAgentPane(): void {
+    if (this.agentPaneId !== null) {
+      const model = this.agentChatModels.get(this.agentPaneId);
+      if (model !== undefined) {
+        model.startOver();
+      }
+    }
+    this.agentPaneId = null;
     this.notify();
   }
 

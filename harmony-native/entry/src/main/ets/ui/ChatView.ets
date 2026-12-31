@@ -1,7 +1,8 @@
 import { AppModel } from '../core/AppModel';
 import { Attachments, PickResult } from '../core/Attachments';
 import { ComposerDrafts } from '../core/ComposerDrafts';
-import { PendingApproval, PendingQuestion, QuestionAnswer, UserQuestion } from '../core/Handoff';
+import { errorMessage } from '../core/Errors';
+import { PendingApproval, PendingQuestion, QuestionAnswer, QuestionOption, UserQuestion } from '../core/Handoff';
 import { ChatMessage, MessageRole, ModelInfo, OutgoingFile, ScheduledSend, VoiceNote, Workspace } from '../core/Models';
 import { QuickPhrases } from '../core/QuickPhrases';
 import { RowKeys } from '../core/ThreadLedger';

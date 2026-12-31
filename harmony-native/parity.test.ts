@@ -52,3 +52,35 @@ test("composer parity features remain wired", () => {
     expect(phrases).toContain("'composer.quickPhrases.sends'");
     expect(phrases).toContain("items.slice(0, QuickPhrases.limit)");
 });
+
+test("herdr uses Android's snapshot, delta and chat contracts", () => {
+    const socket = source("entry/src/main/ets/core/herdr/HerdrModels.ets");
+    const herdr = source("entry/src/main/ets/core/herdr/HerdrModel.ets");
+    expect(socket).toContain("'/ws/herdr?delta=1'");
+    expect(socket).toContain("'workspace_id'");
+    expect(socket).toContain("'tab_id'");
+    expect(socket).toContain("'pane_id'");
+    expect(socket).toContain("'snapshot_delta'");
+    expect(socket).toContain("sequence !== this.sequence + 1");
+    expect(socket).toContain("HerdrSnapshotDelta.apply");
+    expect(herdr).toContain("'/api/herdr/info'");
+    expect(herdr).toContain("'/api/herdr/rpc'");
+    expect(herdr).toContain("'/api/herdr/chat?pane='");
+    expect(herdr).toContain("'/ws/herdr/chat?pane='");
+    expect(herdr).toContain("params.set('target', J.vStr(paneID))");
+    expect(herdr).toContain("params.set('keys', J.vArr(keys))");
+    expect(herdr).toContain("rowKey(id: string)");
+    expect(herdr).toContain("this.sentAs.set(item.id, key)");
+});
+
+test("Agents/herdr routes and back behavior stay wired", () => {
+    const app = source("entry/src/main/ets/core/AppModel.ets");
+    const index = source("entry/src/main/ets/pages/Index.ets");
+    const threads = source("entry/src/main/ets/ui/ThreadsView.ets");
+    expect(app).toContain("openAgents(): void");
+    expect(app).toContain("openAgentPane(id: string): void");
+    expect(app).toContain("new HerdrModel(b)");
+    expect(index).toContain("return 'agent-pane'");
+    expect(index).toContain("this.app.closeAgentPane()");
+    expect(threads).toContain("this.app.openAgents()");
+});

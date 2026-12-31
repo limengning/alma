@@ -497,6 +497,20 @@ export struct ThreadsView {
                 this.macSheet = true;
                 this.addError = '';
               })
+            Button(this.app.agents === null || this.app.agents.snapshot.needsYou().length === 0
+              ? 'Agents'
+              : 'Agents · ' + String(this.app.agents.snapshot.needsYou().length))
+              .fontSize(13)
+              .fontColor(this.p().foreground)
+              .backgroundColor(this.app.agents !== null && this.app.agents.snapshot.needsYou().length > 0
+                ? this.p().statusWaiting
+                : this.p().secondary)
+              .borderRadius(14)
+              .height(34)
+              .margin({ right: 8 })
+              .onClick(() => {
+                this.app.openAgents();
+              })
             Button('Settings')
               .fontSize(13)
               .fontColor(this.p().foreground)

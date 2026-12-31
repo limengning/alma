@@ -21,6 +21,10 @@ The first parity wave adds:
   channels, each followed by a fresh REST refresh on reconnect.
 - Friendly model names in the chat list and search by both display name
   and model ID.
+- Agents/herdr P0–P2: live snapshot/delta sequencing, the Agents home with
+  workspaces/tabs/status/search, pane chat with REST history and chat WS
+  updates, prompt sending, queued-message count, stop, session reload, and
+  a stable optimistic send key as the transcript replaces the pending row.
 
 The API fields and endpoints mirror Android and `alma-server`:
 `PUT/DELETE /api/threads/:id/scheduled-send`,
@@ -48,17 +52,15 @@ are not counted as missing parity in the current wave.
 
 ## Remaining user-visible gaps
 
-The largest remaining area is Agents/herdr. Implement it in phases:
+Agents/herdr now has its first usable surface. It is not full parity yet.
+Remaining phases are:
 
-1. Typed snapshot/delta protocol, REST calls, WebSocket lifecycle, cache
-   and sequence validation.
-2. Agents home: workspaces, tabs, panes, status, search, grouping, open
-   pane routing, and back behavior.
-3. Pane chat: snapshot render, chat WS deltas, prompt/queue/stop, session
-   reload, and optimistic send identity.
-4. Launch settings, permissions, goals, scheduled sends, and restart.
-5. Dock surfaces: files, changes, Git, terminal, outputs, and simulator.
-6. Organization: pins, groups, later, snooze, archives, boards, PRs, and
+1. Persistent herdr snapshots, older chat pages, the turn rail, full tool
+   rendering, todos, settings/model/effort display, approvals/questions in
+   the pane, and prompt take-back.
+2. Launch settings, permissions, goals, scheduled sends, and restart.
+3. Dock surfaces: files, changes, Git, terminal, outputs, and simulator.
+4. Organization: pins, groups, later, snooze, archives, boards, PRs, and
    fleet/legion surfaces.
 
 Other Android-visible chat/thread surfaces still to compare and port
@@ -69,7 +71,7 @@ surfaces. Voice notes and transcription are already present.
 
 ## Validation limit
 
-The local machine has no complete HarmonyOS/ArkTS compiler. CI and
-device builds remain the authoritative validation. The lightweight
-Vitest parity fence checks the icon and the API/UI contracts added here;
-it does not replace an ArkTS build.
+The local DevEco toolchain builds the debug HAP successfully. CI and
+device builds remain the authoritative validation. The lightweight Vitest
+parity fence checks the icon and the API/UI contracts added here; it does
+not replace device behavior testing.
