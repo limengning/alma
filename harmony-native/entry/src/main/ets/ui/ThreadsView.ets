@@ -56,8 +56,9 @@ export struct ThreadsView {
       }
       if (q.length > 0) {
         const title = t.displayTitle().toLowerCase();
-        const model = (t.model ?? '').toLowerCase();
-        if (!title.includes(q) && !model.includes(q)) {
+        const model = this.modelLabel(t).toLowerCase();
+        const modelId = (t.model ?? '').toLowerCase();
+        if (!title.includes(q) && !model.includes(q) && !modelId.includes(q)) {
           continue;
         }
       }
@@ -336,13 +337,29 @@ export struct ThreadsView {
     return ComposerDrafts.hasDraft(t.id, this.app.pairingIdNow());
   }
 
+  private modelLabel(t: ChatThread): string {
+    const id = t.model ?? '';
+    if (id.length === 0) {
+      return '';
+    }
+    if (this.tick >= 0) {
+      for (const info of this.app.models) {
+        if (info.id() === id) {
+          return info.name;
+        }
+      }
+    }
+    return id.includes(':') ? id.substring(id.indexOf(':') + 1) : id;
+  }
+
   private threadSubtitle(t: ChatThread): string {
     if (this.tick < 0) {
       return '';
     }
     const parts: string[] = [];
-    if (t.model !== null && t.model.length > 0) {
-      parts.push(t.model.includes(':') ? t.model.substring(t.model.indexOf(':') + 1) : t.model);
+    const model = this.modelLabel(t);
+    if (model.length > 0) {
+      parts.push(model);
     }
     if (t.workspaceId !== null) {
       for (const w of this.app.workspaces) {
