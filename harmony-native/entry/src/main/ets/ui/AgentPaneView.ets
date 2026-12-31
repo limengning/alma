@@ -848,15 +848,15 @@ export struct AgentPaneView {
     }
     const text = this.sched!.str('text') ?? '';
     if (text.length === 0) {
+      this.cancelSched();
       return;
     }
     this.busy = true;
     const chat = this.chat();
-    const run = chat === null ? agents.setScheduledSend(this.paneId, '', Date.now()) : chat.send(text, () => {
+    const sent = chat === null ? Promise.resolve(true) : chat.send(text, () => {
       this.tick = this.app.tick;
-    }).then((ok: boolean): void => {
     });
-    Promise.all([agents.cancelScheduledSend(this.paneId), run]).then(() => {
+    Promise.all([agents.cancelScheduledSend(this.paneId), sent]).then(() => {
       this.busy = false;
       this.fetchSched();
       this.tick = this.app.tick;

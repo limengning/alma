@@ -139,27 +139,46 @@ export struct AgentDockView {
         this.gitNote = e.message;
       });
     };
+    const resolve = (): void => {
+      agents.resolveWorkspace(this.root).then((row) => {
+        if (row === null || !row.isObj()) {
+          this.gitBusy = false;
+          this.gitNote = 'This folder isn’t a workspace yet.';
+          return;
+        }
+        const id = row.str('id') ?? '';
+        if (id.length === 0) {
+          this.gitBusy = false;
+          this.gitNote = 'This folder isn’t a workspace yet.';
+          return;
+        }
+        ready(id);
+      }).catch((e: Error) => {
+        this.gitBusy = false;
+        this.gitNote = e.message;
+      });
+    };
     if (this.wsId.length > 0) {
       ready(this.wsId);
       return;
     }
-    agents.resolveWorkspace(this.root).then((row) => {
-      if (row === null || !row.isObj()) {
+    if (this.root.length === 0) {
+      // Opened straight onto Changes: the folder root comes with the files.
+      agents.paneFiles(this.paneId, '').then((json) => {
+        this.root = json === null ? '' : (json.str('root') ?? '');
+        if (this.root.length === 0) {
+          this.gitBusy = false;
+          this.gitNote = 'This pane has no folder.';
+          return;
+        }
+        resolve();
+      }).catch((e: Error) => {
         this.gitBusy = false;
-        this.gitNote = 'This folder isn’t a workspace yet.';
-        return;
-      }
-      const id = row.str('id') ?? '';
-      if (id.length === 0) {
-        this.gitBusy = false;
-        this.gitNote = 'This folder isn’t a workspace yet.';
-        return;
-      }
-      ready(id);
-    }).catch((e: Error) => {
-      this.gitBusy = false;
-      this.gitNote = e.message;
-    });
+        this.gitNote = e.message;
+      });
+      return;
+    }
+    resolve();
   }
 
   private branchLine(): string {
