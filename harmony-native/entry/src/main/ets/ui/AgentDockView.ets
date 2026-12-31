@@ -166,7 +166,7 @@ export struct AgentDockView {
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .layoutWeight(1)
         if (this.mode === 'files' && this.dir.length > 0) {
-          Button('↑')
+          Button('▲')
             .fontSize(13)
             .fontColor(this.p().foreground)
             .backgroundColor(this.p().secondary)
@@ -178,7 +178,7 @@ export struct AgentDockView {
               this.up();
             })
         }
-        Button(this.busy || this.screenBusy || this.fileBusy ? '…' : '↻')
+        Button(this.busy || this.screenBusy || this.fileBusy ? '…' : 'Reload')
           .fontSize(13)
           .fontColor(this.p().foreground)
           .backgroundColor(this.p().secondary)
@@ -262,7 +262,7 @@ export struct AgentDockView {
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
               .layoutWeight(1)
-            Text('✕')
+            Text('×')
               .fontSize(14)
               .fontColor(this.p().mutedForeground)
               .padding(6)

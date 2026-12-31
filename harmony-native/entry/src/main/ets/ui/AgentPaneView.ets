@@ -156,6 +156,9 @@ export struct AgentPaneView {
       return chat.errorText;
     }
     if (chat.items.length === 0) {
+      if (chat.errorCode === 'no_agent_session' || chat.errorCode === 'transcript_not_found') {
+        return 'The agent hasn’t begun. Send a message to start it.';
+      }
       return 'No conversation yet';
     }
     return '';
@@ -784,7 +787,7 @@ export struct AgentPaneView {
         }
         .alignItems(HorizontalAlign.Start)
         .layoutWeight(1)
-        Button(this.findOpen ? '✕' : '⌕')
+        Button(this.findOpen ? '×' : 'Find')
           .fontSize(18)
           .fontColor(this.p().foreground)
           .backgroundColor(Color.Transparent)
@@ -814,8 +817,7 @@ export struct AgentPaneView {
       .alignItems(VerticalAlign.Center)
       .padding({ left: 16, right: 16, top: 16, bottom: 8 })
 
-      if (this.dockMode !== 'chat') {
-        Row({ space: 6 }) {
+      Row({ space: 6 }) {
           Button('Chat')
             .fontSize(12)
             .fontColor(this.dockMode === 'chat' ? this.p().primaryForeground : this.p().foreground)
@@ -851,6 +853,8 @@ export struct AgentPaneView {
         }
         .width('100%')
         .padding({ left: 16, right: 16, bottom: 8 })
+
+      if (this.dockMode !== 'chat') {
         AgentDockView({ paneId: this.paneId, mode: this.dockMode === 'terminal' ? 'terminal' : 'files' })
           .width('100%')
           .layoutWeight(1)
@@ -874,7 +878,7 @@ export struct AgentPaneView {
           Text(this.findTotal > 0 ? String(this.findIndex + 1) + '/' + String(this.findTotal) : '0/0')
             .fontSize(12)
             .fontColor(this.p().mutedForeground)
-          Button('↑')
+          Button('▲')
             .fontSize(14)
             .fontColor(this.p().foreground)
             .backgroundColor(this.p().secondary)
@@ -885,7 +889,7 @@ export struct AgentPaneView {
             .onClick(() => {
               this.findStep(-1);
             })
-          Button('↓')
+          Button('▼')
             .fontSize(14)
             .fontColor(this.p().foreground)
             .backgroundColor(this.p().secondary)

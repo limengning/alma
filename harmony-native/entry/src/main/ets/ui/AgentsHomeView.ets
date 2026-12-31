@@ -272,12 +272,34 @@ export struct AgentsHomeView {
 
   private launch(): void {
     const agents = this.agents();
-    if (agents === null || this.launchBusy || this.launchWorkspace.length === 0 ||
-      this.launchAgent.length === 0) {
+    if (agents === null || this.launchBusy || this.launchAgent.length === 0) {
       return;
     }
     this.launchBusy = true;
     this.launchNote = '';
+    if (this.launchWorkspace.length === 0) {
+      // No workspace on the computer yet: open one, then start the agent in it.
+      agents.createWorkspace(null, null).then((paneId: string | null) => {
+        if (paneId === null) {
+          this.launchBusy = false;
+          this.launchNote = 'The computer couldn’t open a workspace.';
+          return;
+        }
+        agents.startAgent(paneId, this.launchAgent).then(() => {
+          this.launchBusy = false;
+          this.launchOpen = false;
+          this.launchPrompt = '';
+          this.app.openAgentPane(paneId);
+        }).catch((e: Error) => {
+          this.launchBusy = false;
+          this.app.openAgentPane(paneId);
+        });
+      }).catch((e: Error) => {
+        this.launchBusy = false;
+        this.launchNote = e.message;
+      });
+      return;
+    }
     const body = new Map<string, J>();
     body.set('id', J.vStr('harm-' + randomUuid()));
     body.set('workspace_id', J.vStr(this.launchWorkspace));
@@ -402,21 +424,25 @@ export struct AgentsHomeView {
           }
           .alignItems(HorizontalAlign.Start)
           .layoutWeight(1)
-          Button('🗂')
-            .fontSize(16)
+          Button('Past')
+            .fontSize(12)
             .fontColor(this.p().foreground)
-            .backgroundColor(Color.Transparent)
-            .width(34)
-            .height(38)
+            .backgroundColor(this.p().secondary)
+            .height(32)
+            .borderRadius(16)
+            .padding({ left: 10, right: 10 })
             .onClick(() => {
               this.openArchives();
             })
-          Button('＋')
-            .fontSize(18)
-            .fontColor(this.p().foreground)
-            .backgroundColor(Color.Transparent)
-            .width(34)
-            .height(38)
+          Button('New')
+            .fontSize(12)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.p().primaryForeground)
+            .backgroundColor(this.p().primary)
+            .height(32)
+            .borderRadius(16)
+            .padding({ left: 12, right: 12 })
+            .margin({ left: 6 })
             .onClick(() => {
               this.openLaunch();
             })
@@ -755,15 +781,16 @@ export struct AgentsHomeView {
               .fontColor(this.p().destructive)
           }
           Row({ space: 8 }) {
-            Button(this.launchBusy ? 'Starting…' : 'Start')
+            Button(this.launchBusy ? 'Starting…' :
+              (this.launchWorkspace.length === 0 ? 'Start in a new workspace' : 'Start'))
               .fontSize(13)
-              .fontColor(!this.launchBusy && this.launchAgent.length > 0 && this.launchWorkspace.length > 0 ?
+              .fontColor(!this.launchBusy && this.launchAgent.length > 0 ?
                 this.p().primaryForeground : this.p().mutedForeground)
-              .backgroundColor(!this.launchBusy && this.launchAgent.length > 0 && this.launchWorkspace.length > 0 ?
+              .backgroundColor(!this.launchBusy && this.launchAgent.length > 0 ?
                 this.p().primary : this.p().secondary)
               .height(36)
               .layoutWeight(1)
-              .enabled(!this.launchBusy && this.launchAgent.length > 0 && this.launchWorkspace.length > 0)
+              .enabled(!this.launchBusy && this.launchAgent.length > 0)
               .onClick(() => {
                 this.launch();
               })
@@ -797,7 +824,7 @@ export struct AgentsHomeView {
               .fontWeight(FontWeight.Medium)
               .fontColor(this.p().foreground)
               .layoutWeight(1)
-            Text(this.archivesBusy ? '…' : '✕')
+            Text(this.archivesBusy ? '…' : '×')
               .fontSize(14)
               .fontColor(this.p().mutedForeground)
               .onClick(() => {

@@ -22,6 +22,43 @@ export class HerdrApiError extends Error {
   }
 }
 
+/** The first string under `key` anywhere in the value's tree. */
+function findKey(value: J, key: string): string | null {
+  if (value.isObj()) {
+    const at = value.get(key);
+    const direct = at === null ? null : at.asString();
+    if (direct !== null && direct.length > 0) {
+      return direct;
+    }
+    const fields = value.asObject();
+    if (fields !== null) {
+      const found: [string, J][] = [];
+      fields.forEach((child: J, name: string) => {
+        found.push([name, child]);
+      });
+      for (const entry of found) {
+        const deep = findKey(entry[1], key);
+        if (deep !== null) {
+          return deep;
+        }
+      }
+    }
+    return null;
+  }
+  if (value.isArr()) {
+    const items = value.asArray();
+    if (items !== null) {
+      for (const item of items) {
+        const deep = findKey(item, key);
+        if (deep !== null) {
+          return deep;
+        }
+      }
+    }
+  }
+  return null;
+}
+
 export class HerdrModel {
   backend: Backend;
   available: boolean | null = null;
@@ -395,6 +432,31 @@ export class HerdrModel {
     const body = new Map<string, J>();
     body.set('pane', J.vStr(paneID));
     return this.restPost('/api/herdr/cancel-resume', J.vObj(body));
+  }
+
+  /** Starts an agent in a pane (`agent.start`). */
+  async startAgent(paneID: string, agent: string): Promise<void> {
+    const params = new Map<string, J>();
+    params.set('pane_id', J.vStr(paneID));
+    params.set('agent', J.vStr(agent));
+    await this.rpc('agent.start', J.vObj(params));
+  }
+
+  /** Opens a workspace on the computer (`workspace.create`), as the New
+   *  Workspace menu does; returns the pane that came with it. The answer
+   *  nests the pane id (as Herdr Core and the old herdr differ), so the
+   *  tree is searched, as Android's first("pane_id") does. */
+  async createWorkspace(label: string | null, cwd: string | null): Promise<string | null> {
+    const params = new Map<string, J>();
+    params.set('focus', J.vBool(false));
+    if (label !== null && label.length > 0) {
+      params.set('label', J.vStr(label));
+    }
+    if (cwd !== null && cwd.length > 0) {
+      params.set('cwd', J.vStr(cwd));
+    }
+    const result = await this.rpc('workspace.create', J.vObj(params));
+    return findKey(result, 'pane_id');
   }
 
   /** The agents a new tab can start on the computer. */
@@ -998,6 +1060,17 @@ export class AgentChatModel {
         if (this.items.length > 0 && (code === 'read_failed' || code === 'pane_not_found')) {
           return false;
         }
+        if (code === 'no_agent_session' || code === 'transcript_not_found') {
+          // A pane whose agent hasn't begun: an empty chat, ready to send.
+          // The first prompt starts the agent (agent.prompt).
+          if (this.items.length === 0 && this.queued.length === 0) {
+            this.phase = 'ready';
+            this.errorCode = code;
+            this.errorText = '';
+            notify();
+            return false;
+          }
+        }
         if (code !== 'read_failed') {
           this.clearChat();
         }
@@ -1145,8 +1218,16 @@ export class AgentChatModel {
     this.stream = socket;
     socket.start();
     this.channelAlive = true;
+    // A pane whose agent hasn't begun has no transcript yet: the chat WS
+    // never connects. Give it a few seconds, then go back to reading so a
+    // session that starts meanwhile is picked up.
+    let waited = 0;
     while (id === this.runID && this.channelAlive) {
       if (socket.everConnected && !socket.connected) {
+        this.channelAlive = false;
+      }
+      waited += 1000;
+      if (!socket.everConnected && waited >= 5000) {
         this.channelAlive = false;
       }
       await this.wait(1000);
@@ -1220,10 +1301,12 @@ export class AgentChatModel {
     notify();
     try {
       await this.agents.prompt(this.paneID, trimmed);
+      // Starting an agent from a cold pane can take a while; hold the
+      // optimistic row until the transcript has it, or this long passes.
       setTimeout(() => {
         this.dropSending(optimistic.id);
         notify();
-      }, 5000);
+      }, 20000);
       return true;
     } catch (e) {
       this.sending = this.sending.filter((item: HerdrChatItem): boolean => item.id !== optimistic.id);
