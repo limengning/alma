@@ -84,3 +84,21 @@ test("Agents/herdr routes and back behavior stay wired", () => {
     expect(index).toContain("this.app.closeAgentPane()");
     expect(threads).toContain("this.app.openAgents()");
 });
+
+test("herdr pane chat pages older history and drives the turn rail", () => {
+    const herdr = source("entry/src/main/ets/core/herdr/HerdrModel.ets");
+    const pane = source("entry/src/main/ets/ui/AgentPaneView.ets");
+    const rail = source("entry/src/main/ets/ui/TurnRail.ets");
+    expect(herdr).toContain("'/api/herdr/chat/turns?pane='");
+    expect(herdr).toContain("'&limit=60&before=' + String(this.start)");
+    expect(herdr).toContain("'&limit=400&before=' + String(cursor)");
+    expect(herdr).toContain("hasOlder(): boolean");
+    expect(herdr).toContain("HerdrChatTurn.list");
+    expect(pane).toContain("maintainVisibleContentPosition(true)");
+    expect(pane).toContain("Load earlier messages");
+    expect(pane).toContain("RailMark.forChat(chat.turns, read, sending, listed)");
+    expect(pane).toContain("scroller.scrollToIndex(row");
+    expect(rail).toContain("PanGesture({ fingers: 1, direction: PanDirection.Vertical, distance: 4 })");
+    expect(rail).toContain("REST_TICKS = 21");
+    expect(rail).toContain("fingers[0].localY");
+});

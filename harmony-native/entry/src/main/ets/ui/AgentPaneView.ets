@@ -1,7 +1,8 @@
 import { AppModel } from '../core/AppModel';
-import { AgentChatModel, HerdrChatItem, HerdrChatKind } from '../core/herdr/HerdrModel';
+import { AgentChatModel, HerdrChatItem, HerdrChatKind, HerdrChatTurn } from '../core/herdr/HerdrModel';
 import { HerdrPane, HerdrStatus, HerdrStatusUtil } from '../core/herdr/HerdrModels';
 import { Palette, Theme } from './Theme';
+import { RailMark, TurnRail } from './TurnRail';
 
 @Component
 export struct AgentPaneView {
@@ -12,12 +13,25 @@ export struct AgentPaneView {
   @State draft: string = '';
   @State expandedTool: string = '';
   @State busy: boolean = false;
+  @State railMarks: RailMark[] = [];
+  @State railCurrent: number = -1;
+  private scroller: Scroller = new Scroller();
+  private followBottom: boolean = true;
+  private lastAppendTick: number = -1;
+  private listHeight: number = 0;
+  private visibleStart: number = 0;
+  private visibleEnd: number = 0;
+  private listScrolling: boolean = false;
+  private rowIndexCache: Map<string, number> = new Map<string, number>();
+  private rowIndexKey: string = '';
 
   aboutToAppear(): void {
     this.listener = () => {
       this.tick = this.app.tick;
+      this.syncChat();
     };
     this.app.addListener('agent-pane', this.listener);
+    this.syncChat();
   }
 
   aboutToDisappear(): void {
@@ -116,6 +130,235 @@ export struct AgentPaneView {
     return this.status() === HerdrStatus.Working || this.status() === HerdrStatus.Blocked;
   }
 
+  /** Reloads the session's turn list when the session or its newest user
+   *  message changes, follows the bottom on fresh content, and refreshes
+   *  the rail. Kept out of build: it writes state. */
+  private syncChat(): void {
+    const chat = this.chat();
+    if (chat === null) {
+      if (this.railMarks.length > 0) {
+        this.railMarks = [];
+      }
+      return;
+    }
+    if (chat.phase === 'ready' && !chat.busyTurns) {
+      let newest = '';
+      for (let i = chat.items.length - 1; i >= 0; i--) {
+        if (chat.items[i].kind === HerdrChatKind.User) {
+          newest = chat.items[i].id;
+          break;
+        }
+      }
+      const key = (chat.session === null ? '' : chat.session) + '|' + newest;
+      if (key !== chat.turnsKey) {
+        chat.turnsKey = key;
+        chat.loadTurns(() => {
+          this.tick = this.app.tick;
+        }).then(() => {
+          this.syncRailMarks();
+        }).catch((e: Error) => {
+        });
+      }
+    }
+    if (chat.appendTick !== this.lastAppendTick) {
+      const first = this.lastAppendTick < 0;
+      this.lastAppendTick = chat.appendTick;
+      if (chat.phase === 'ready' && chat.items.length > 0 && (first || this.followBottom)) {
+        setTimeout(() => {
+          if (first || this.followBottom) {
+            this.scroller.scrollEdge(Edge.Bottom);
+          }
+        }, 60);
+      }
+    }
+    this.syncRailMarks();
+  }
+
+  /** The rail's ticks: every message sent (as the computer lists them),
+   *  merged with the user messages held and those on their way. */
+  private syncRailMarks(): void {
+    const chat = this.chat();
+    if (chat === null) {
+      if (this.railMarks.length > 0) {
+        this.railMarks = [];
+        this.railCurrent = -1;
+      }
+      return;
+    }
+    const listed: Set<string> = new Set<string>();
+    const read: HerdrChatTurn[] = [];
+    for (const item of chat.items) {
+      listed.add(item.id);
+      if (item.kind === HerdrChatKind.User) {
+        const turn = new HerdrChatTurn();
+        turn.id = item.id;
+        turn.text = item.text === null ? '' : item.text;
+        read.push(turn);
+      }
+    }
+    const sending: HerdrChatTurn[] = [];
+    for (const item of chat.sending) {
+      if (item.kind === HerdrChatKind.User) {
+        const turn = new HerdrChatTurn();
+        turn.id = item.id;
+        turn.text = item.text === null ? '' : item.text;
+        sending.push(turn);
+      }
+    }
+    this.railMarks = RailMark.forChat(chat.turns, read, sending, listed);
+    this.syncRailCurrent();
+  }
+
+  /** Row of each list child by id: the older row first, then the chat's
+   *  items, then those being sent. Cached until the list changes. */
+  private ensureRowIndex(): void {
+    const chat = this.chat();
+    if (chat === null) {
+      return;
+    }
+    const key = String(chat.appendTick) + ':' + String(chat.sending.length) + ':' +
+      (chat.hasOlder() ? '1' : '0');
+    if (key === this.rowIndexKey) {
+      return;
+    }
+    this.rowIndexKey = key;
+    const first = chat.hasOlder() ? 1 : 0;
+    const map: Map<string, number> = new Map<string, number>();
+    for (let i = 0; i < chat.items.length; i++) {
+      const id = chat.items[i].id;
+      if (!map.has(id)) {
+        map.set(id, first + i);
+      }
+    }
+    for (let j = 0; j < chat.sending.length; j++) {
+      const id = chat.sending[j].id;
+      if (!map.has(id)) {
+        map.set(id, first + chat.items.length + j);
+      }
+    }
+    this.rowIndexCache = map;
+  }
+
+  private rowOf(id: string): number {
+    this.ensureRowIndex();
+    const at = this.rowIndexCache.get(id);
+    return at === undefined ? -1 : at;
+  }
+
+  /** The mark being read: the last one whose row sits above the reading
+   *  line (40% down, or the viewport's end at the chat's end). Rows not
+   *  loaded are above everything read. */
+  private syncRailCurrent(): void {
+    const marks = this.railMarks;
+    if (marks.length <= 1 || this.listHeight <= 0) {
+      if (this.railCurrent !== -1) {
+        this.railCurrent = -1;
+      }
+      return;
+    }
+    const chat = this.chat();
+    if (chat === null) {
+      return;
+    }
+    this.ensureRowIndex();
+    const rows: number[] = [];
+    for (const mark of marks) {
+      const at = this.rowIndexCache.get(mark.id);
+      rows.push(at === undefined ? -1 : at);
+    }
+    const atEnd = this.scroller.isAtEnd();
+    const line = atEnd ? this.listHeight : this.listHeight * 0.4;
+    let found = -1;
+    let firstPlaced = -1;
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i];
+      if (row < 0) {
+        continue;
+      }
+      if (firstPlaced < 0) {
+        firstPlaced = i;
+      }
+      let top: number;
+      if (row < this.visibleStart) {
+        top = -1e9;
+      } else if (row > this.visibleEnd) {
+        break;
+      } else {
+        const rect = this.scroller.getItemRect(row);
+        if (rect.width <= 0 && rect.height <= 0) {
+          break;
+        }
+        top = rect.y;
+      }
+      if (top <= line) {
+        found = i;
+      } else {
+        break;
+      }
+    }
+    let current = found;
+    if (found < 0) {
+      current = firstPlaced < 0 ? rows.length - 1 : Math.max(0, firstPlaced - 1);
+    }
+    if (current !== this.railCurrent) {
+      this.railCurrent = current;
+    }
+  }
+
+  private jumpTo(row: number, smooth: boolean): void {
+    this.scroller.scrollToIndex(row, smooth, ScrollAlign.START);
+    // Again, where the row really is once what came with it measured.
+    setTimeout(() => {
+      if (!this.listScrolling) {
+        this.scroller.scrollToIndex(row, false, ScrollAlign.START);
+      }
+    }, 350);
+  }
+
+  private railJump(id: string): void {
+    const chat = this.chat();
+    if (chat === null) {
+      return;
+    }
+    this.followBottom = false;
+    const row = this.rowOf(id);
+    if (row >= 0) {
+      this.jumpTo(row, chat.items.length <= 200);
+      return;
+    }
+    if (!chat.hasOlder()) {
+      return;
+    }
+    chat.loadUntil(id, () => {
+      this.tick = this.app.tick;
+    }).then((found: boolean) => {
+      if (!found) {
+        return;
+      }
+      const target = this.rowOf(id);
+      if (target < 0) {
+        return;
+      }
+      // The rows just loaded are in the list from the next frame.
+      setTimeout(() => {
+        this.jumpTo(target, false);
+      }, 30);
+    }).catch((e: Error) => {
+    });
+  }
+
+  private loadEarlier(): void {
+    const chat = this.chat();
+    if (chat === null || chat.loadingOlder) {
+      return;
+    }
+    this.followBottom = false;
+    chat.loadEarlier(() => {
+      this.tick = this.app.tick;
+    }).catch((e: Error) => {
+    });
+  }
+
   private send(): void {
     const chat = this.chat();
     const value = this.draft.trim();
@@ -129,6 +372,10 @@ export struct AgentPaneView {
       this.busy = false;
       if (ok) {
         this.draft = '';
+        this.followBottom = true;
+        setTimeout(() => {
+          this.scroller.scrollEdge(Edge.Bottom);
+        }, 80);
       }
       this.tick = this.app.tick;
     }).catch((e: Error) => {
@@ -174,6 +421,10 @@ export struct AgentPaneView {
 
   private textColor(kind: HerdrChatKind): string {
     return kind === HerdrChatKind.Thinking ? this.p().mutedForeground : this.p().foreground;
+  }
+
+  private hasChat(): boolean {
+    return this.chat() !== null;
   }
 
   build() {
@@ -228,101 +479,168 @@ export struct AgentPaneView {
       .alignItems(VerticalAlign.Center)
       .padding({ left: 16, right: 16, top: 16, bottom: 8 })
 
-      Scroll() {
-        Column() {
-          if (this.phaseText().length > 0) {
-            Text(this.phaseText())
-              .fontSize(13)
-              .fontColor(this.p().mutedForeground)
-              .width('100%')
-              .padding(16)
-          }
-          if (this.chat() !== null && this.chat()!.queued.length > 0) {
-            Text(String(this.chat()!.queued.length) + ' queued')
-              .fontSize(12)
-              .fontColor(this.p().statusWaiting)
-              .width('100%')
-              .padding({ left: 16, right: 16, bottom: 6 })
-          }
-          ForEach(this.chat() === null ? [] : this.chat()!.items, (item: HerdrChatItem) => {
-            Column() {
-              Column() {
-                Text(this.itemText(item))
-                  .fontSize(14)
-                  .fontColor(this.textColor(item.kind))
-                  .width('100%')
-                if (item.tool !== null) {
-                  Row() {
-                    Text(item.tool.name + (item.tool.done ? '' : ' · running'))
-                      .fontSize(12)
-                      .fontColor(item.tool.isError ? this.p().destructive : this.p().mutedForeground)
-                      .layoutWeight(1)
-                    Text(this.expandedTool === item.id ? 'Hide' : 'Details')
-                      .fontSize(12)
-                      .fontColor(this.p().primary)
-                      .onClick(() => {
-                        this.expandedTool = this.expandedTool === item.id ? '' : item.id;
-                      })
-                  }
-                  .width('100%')
-                  .margin({ top: 5 })
-                  if (this.expandedTool === item.id) {
-                    Column() {
-                      if (item.tool.summary !== null && item.tool.summary.length > 0) {
-                        Text(item.tool.summary)
+      if (this.hasChat() && this.chat()!.queued.length > 0) {
+        Text(String(this.chat()!.queued.length) + ' queued')
+          .fontSize(12)
+          .fontColor(this.p().statusWaiting)
+          .width('100%')
+          .padding({ left: 16, right: 16, bottom: 6 })
+      }
+
+      Stack() {
+        if (this.phaseText().length > 0) {
+          Text(this.phaseText())
+            .fontSize(13)
+            .fontColor(this.p().mutedForeground)
+            .width('100%')
+            .padding(16)
+        } else {
+          List({ space: 0, scroller: this.scroller }) {
+            if (this.hasChat() && this.chat()!.hasOlder()) {
+              ListItem() {
+                Row() {
+                  Button(this.chat()!.loadingOlder ? 'Loading…' : 'Load earlier messages')
+                    .fontSize(12)
+                    .fontColor(this.p().foreground2)
+                    .backgroundColor(this.p().secondary)
+                    .height(32)
+                    .borderRadius(14)
+                    .enabled(!this.chat()!.loadingOlder)
+                    .onClick(() => {
+                      this.loadEarlier();
+                    })
+                }
+                .width('100%')
+                .justifyContent(FlexAlign.Center)
+                .padding({ top: 8, bottom: 4 })
+              }
+            }
+            ForEach(this.chat() === null ? [] : this.chat()!.items, (item: HerdrChatItem) => {
+              ListItem() {
+                Column() {
+                  Column() {
+                    Text(this.itemText(item))
+                      .fontSize(14)
+                      .fontColor(this.textColor(item.kind))
+                      .width('100%')
+                    if (item.tool !== null) {
+                      Row() {
+                        Text(item.tool.name + (item.tool.done ? '' : ' · running'))
                           .fontSize(12)
-                          .fontColor(this.p().foreground2)
-                          .width('100%')
+                          .fontColor(item.tool.isError ? this.p().destructive : this.p().mutedForeground)
+                          .layoutWeight(1)
+                        Text(this.expandedTool === item.id ? 'Hide' : 'Details')
+                          .fontSize(12)
+                          .fontColor(this.p().primary)
+                          .onClick(() => {
+                            this.expandedTool = this.expandedTool === item.id ? '' : item.id;
+                          })
                       }
-                      if (item.tool.result !== null && item.tool.result.length > 0) {
-                        Text(item.tool.result)
-                          .fontSize(12)
-                          .fontColor(this.p().foreground2)
-                          .width('100%')
-                          .maxLines(12)
-                          .margin({ top: 5 })
+                      .width('100%')
+                      .margin({ top: 5 })
+                      if (this.expandedTool === item.id) {
+                        Column() {
+                          if (item.tool.summary !== null && item.tool.summary.length > 0) {
+                            Text(item.tool.summary)
+                              .fontSize(12)
+                              .fontColor(this.p().foreground2)
+                              .width('100%')
+                          }
+                          if (item.tool.result !== null && item.tool.result.length > 0) {
+                            Text(item.tool.result)
+                              .fontSize(12)
+                              .fontColor(this.p().foreground2)
+                              .width('100%')
+                              .maxLines(12)
+                              .margin({ top: 5 })
+                          }
+                        }
+                        .alignItems(HorizontalAlign.Start)
+                        .width('100%')
+                        .margin({ top: 5 })
                       }
                     }
-                    .alignItems(HorizontalAlign.Start)
-                    .width('100%')
-                    .margin({ top: 5 })
                   }
+                  .width(this.maxWidth(item.kind))
+                  .padding(11)
+                  .backgroundColor(this.bubble(item.kind))
+                  .borderRadius(16)
                 }
-              }
-              .width(this.maxWidth(item.kind))
-              .padding(11)
-              .backgroundColor(this.bubble(item.kind))
-              .borderRadius(16)
-            }
-            .width('100%')
-            .alignItems(this.rowAlignment(item.kind))
-            .padding({ top: 4, bottom: 4 })
-          }, (item: HerdrChatItem) => this.rowKey(item) + ':' + this.itemText(item).length + ':' +
-            (item.tool === null ? 'no-tool' : String(item.tool.done)))
-
-          ForEach(this.chat() === null ? [] : this.chat()!.sending, (item: HerdrChatItem) => {
-            Column() {
-              Text(item.text ?? '')
-                .fontSize(14)
-                .fontColor(this.p().chatUserForeground)
                 .width('100%')
-              Text('Sending…')
-                .fontSize(11)
-                .fontColor(this.p().mutedForeground)
-                .margin({ top: 3 })
+                .alignItems(this.rowAlignment(item.kind))
+                .padding({ top: 4, bottom: 4 })
+              }
+            }, (item: HerdrChatItem) => this.rowKey(item) + ':' + this.itemText(item).length + ':' +
+              (item.tool === null ? 'no-tool' : String(item.tool.done)))
+
+            ForEach(this.chat() === null ? [] : this.chat()!.sending, (item: HerdrChatItem) => {
+              ListItem() {
+                Column() {
+                  Column() {
+                    Text(item.text ?? '')
+                      .fontSize(14)
+                      .fontColor(this.p().chatUserForeground)
+                      .width('100%')
+                    Text('Sending…')
+                      .fontSize(11)
+                      .fontColor(this.p().mutedForeground)
+                      .margin({ top: 3 })
+                  }
+                  .width('82%')
+                  .padding(11)
+                  .backgroundColor(this.p().chatUser)
+                  .borderRadius(16)
+                  .opacity(0.78)
+                }
+                .width('100%')
+                .alignItems(HorizontalAlign.End)
+              }
+            }, (item: HerdrChatItem) => item.id)
+          }
+          .width('100%')
+          .height('100%')
+          .padding({ left: 16, right: 16 })
+          .scrollBar(BarState.Off)
+          .edgeEffect(EdgeEffect.Spring)
+          .maintainVisibleContentPosition(true)
+          .onScrollStart(() => {
+            this.listScrolling = true;
+          })
+          .onScrollStop(() => {
+            this.listScrolling = false;
+            this.followBottom = this.scroller.isAtEnd();
+            this.syncRailCurrent();
+          })
+          .onDidScroll(() => {
+            this.followBottom = this.scroller.isAtEnd();
+            this.syncRailCurrent();
+          })
+          .onScrollIndex((start: number, end: number) => {
+            this.visibleStart = start;
+            this.visibleEnd = end;
+          })
+          .onAreaChange((_old: Area, area: Area) => {
+            const h = Number(area.height);
+            if (h > 0 && h !== this.listHeight) {
+              this.listHeight = h;
+              this.syncRailCurrent();
             }
-            .width('82%')
-            .padding(11)
-            .backgroundColor(this.p().chatUser)
-            .borderRadius(16)
-            .opacity(0.78)
-          }, (item: HerdrChatItem) => item.id)
+          })
+
+          if (this.railMarks.length > 1) {
+            TurnRail({
+              marks: this.railMarks,
+              current: this.railCurrent,
+              dark: this.tick >= 0 && this.app.darkTheme(),
+              onJump: (id: string) => {
+                this.railJump(id);
+              }
+            })
+          }
         }
-        .width('100%')
-        .padding({ left: 16, right: 16, bottom: 20 })
       }
+      .width('100%')
       .layoutWeight(1)
-      .scrollBar(BarState.Off)
 
       Row({ space: 8 }) {
         TextArea({ text: this.draft, placeholder: 'Message the agent…' })

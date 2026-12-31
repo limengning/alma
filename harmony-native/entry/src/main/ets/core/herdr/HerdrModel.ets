@@ -293,6 +293,42 @@ export class HerdrChatPage {
   }
 }
 
+/** A message sent in a herdr chat, as `/api/herdr/chat/turns` lists every
+ *  one of the session for the rail: the id its chat item has and its text
+ *  cut to 400 characters, as Android's HerdrChatTurn reads it. */
+export class HerdrChatTurn {
+  id: string = '';
+  text: string = '';
+
+  static parse(json: J | null): HerdrChatTurn | null {
+    if (json === null || !json.isObj()) {
+      return null;
+    }
+    const id = json.str('id');
+    if (id === null || id.length === 0) {
+      return null;
+    }
+    const out = new HerdrChatTurn();
+    out.id = id;
+    out.text = json.str('text') ?? '';
+    return out;
+  }
+
+  static list(json: J | null): HerdrChatTurn[] {
+    const out: HerdrChatTurn[] = [];
+    const items = json === null ? null : json.asArray();
+    if (items !== null) {
+      for (const item of items) {
+        const value = HerdrChatTurn.parse(item);
+        if (value !== null) {
+          out.push(value);
+        }
+      }
+    }
+    return out;
+  }
+}
+
 export class HerdrQueuedMessage {
   id: string = '';
   text: string = '';
@@ -337,6 +373,15 @@ export class AgentChatModel {
   generation: number = 0;
   appendTick: number = 0;
   busy: boolean = false;
+  /** How many rows the loaded pages added above the first one. */
+  olderCount: number = 0;
+  loadingOlder: boolean = false;
+  /** Every message the session sent, as `/api/herdr/chat/turns` lists
+   *  them for the rail; null while unknown (an older computer, a dropped
+   *  link), leaving the rail to the loaded messages. */
+  turns: HerdrChatTurn[] | null = null;
+  turnsKey: string = '';
+  busyTurns: boolean = false;
   private start = 0;
   private end = 0;
   private mustReplace = true;
@@ -385,6 +430,170 @@ export class AgentChatModel {
     this.runID++;
     this.closeStream();
     this.mustReplace = true;
+  }
+
+  /** Whether pages older than the loaded window may exist: the window's
+   *  first row sits at a transcript offset past the file's beginning. */
+  hasOlder(): boolean {
+    return this.start > 0;
+  }
+
+  /** Loads the page before the first row (`before=<start>`), each id once:
+   *  a page can overlap what is already here. Returns how many rows it
+   *  added. A pane that moved to another session keeps the old page out. */
+  async loadEarlier(notify: () => void): Promise<number> {
+    if (!this.hasOlder() || this.loadingOlder) {
+      return 0;
+    }
+    this.loadingOlder = true;
+    notify();
+    const asked = this.generation;
+    try {
+      const response = await this.backend.get('/api/herdr/chat?pane=' +
+        encodeQueryComponent(this.paneID) + '&limit=60&before=' + String(this.start));
+      const json = response.json();
+      const page = HerdrChatPage.parse(json === null ? null : json.get('page'));
+      if (page === null || asked !== this.generation) {
+        return 0;
+      }
+      const seen: Set<string> = new Set<string>(this.items.map((item: HerdrChatItem): string => item.id));
+      const fresh: HerdrChatItem[] = [];
+      for (const item of page.items) {
+        if (!seen.has(item.id)) {
+          seen.add(item.id);
+          fresh.push(item);
+        }
+      }
+      this.start = page.start;
+      if (fresh.length === 0) {
+        return 0;
+      }
+      const next: HerdrChatItem[] = [];
+      for (const item of fresh) {
+        next.push(item);
+      }
+      for (const item of this.items) {
+        next.push(item);
+      }
+      this.items = next;
+      this.olderCount += fresh.length;
+      this.appendTick++;
+      notify();
+      return fresh.length;
+    } catch (e) {
+      return 0;
+    } finally {
+      this.loadingOlder = false;
+      notify();
+    }
+  }
+
+  /** Loads earlier pages (up to 400 items each, matching `/api/herdr/chat`)
+   *  until `id` is loaded or history runs out, committing all fetched pages
+   *  once so the list does not rebuild on every page. */
+  async loadUntil(id: string, notify: () => void): Promise<boolean> {
+    const here = (key: string): boolean => this.items.some((item: HerdrChatItem): boolean => item.id === key);
+    if (here(id)) {
+      return true;
+    }
+    if (!this.hasOlder() || this.loadingOlder) {
+      return false;
+    }
+    this.loadingOlder = true;
+    const asked = this.generation;
+    let cursor = this.start;
+    const seen: Set<string> = new Set<string>(this.items.map((item: HerdrChatItem): string => item.id));
+    const chunks: HerdrChatItem[][] = [];
+    let freshCount = 0;
+    try {
+      let pages = 0;
+      let found = false;
+      while (pages < 100 && cursor > 0 && !found) {
+        pages++;
+        const response = await this.backend.get('/api/herdr/chat?pane=' +
+          encodeQueryComponent(this.paneID) + '&limit=400&before=' + String(cursor));
+        const json = response.json();
+        const page = HerdrChatPage.parse(json === null ? null : json.get('page'));
+        if (page === null || asked !== this.generation) {
+          break;
+        }
+        const fresh: HerdrChatItem[] = [];
+        for (const item of page.items) {
+          if (!seen.has(item.id)) {
+            seen.add(item.id);
+            fresh.push(item);
+          }
+          if (item.id === id) {
+            found = true;
+          }
+        }
+        if (fresh.length > 0) {
+          chunks.push(fresh);
+          freshCount += fresh.length;
+        }
+        const next = page.start;
+        if (next >= cursor) {
+          cursor = next;
+          break;
+        }
+        cursor = next;
+      }
+      if (chunks.length === 0 || asked !== this.generation) {
+        return here(id);
+      }
+      const next: HerdrChatItem[] = [];
+      for (const chunk of chunks) {
+        for (const item of chunk) {
+          next.push(item);
+        }
+      }
+      for (const item of this.items) {
+        next.push(item);
+      }
+      this.items = next;
+      this.start = cursor;
+      this.olderCount += freshCount;
+      this.appendTick++;
+      notify();
+      return here(id);
+    } catch (e) {
+      return here(id);
+    } finally {
+      this.loadingOlder = false;
+      notify();
+    }
+  }
+
+  /** Asks the computer for every message the session sent (`turns`). A
+   *  computer that doesn't list them (an error, or no such route) leaves
+   *  the rail to the loaded messages; a dropped link keeps what was known. */
+  async loadTurns(notify: () => void): Promise<void> {
+    if (this.busyTurns) {
+      return;
+    }
+    this.busyTurns = true;
+    const asked = this.session;
+    try {
+      const response = await this.backend.get('/api/herdr/chat/turns?pane=' +
+        encodeQueryComponent(this.paneID));
+      const json = response.json();
+      const error = json === null ? null : json.get('error');
+      if (error !== null && error.isObj()) {
+        return;
+      }
+      const session = json === null ? null : json.str('session_id');
+      if (asked !== null && session !== null && session.length > 0 && session !== asked) {
+        return;
+      }
+      if (this.session !== asked) {
+        return;
+      }
+      this.turns = HerdrChatTurn.list(json === null ? null : json.get('turns'));
+      notify();
+    } catch (e) {
+    } finally {
+      this.busyTurns = false;
+    }
   }
 
   private closeStream(): void {
@@ -450,6 +659,9 @@ export class AgentChatModel {
         this.start = page.start;
         this.end = page.end;
         this.generation++;
+        this.olderCount = 0;
+        this.turns = null;
+        this.turnsKey = '';
         this.mustReplace = false;
         this.mergeItems(page.items);
       } else {
@@ -496,6 +708,9 @@ export class AgentChatModel {
     this.session = null;
     this.start = 0;
     this.end = 0;
+    this.olderCount = 0;
+    this.turns = null;
+    this.turnsKey = '';
     this.generation++;
   }
 

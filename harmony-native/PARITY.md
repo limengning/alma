@@ -25,6 +25,13 @@ The first parity wave adds:
   workspaces/tabs/status/search, pane chat with REST history and chat WS
   updates, prompt sending, queued-message count, stop, session reload, and
   a stable optimistic send key as the transcript replaces the pending row.
+- Herdr pane chat older pages and the turn rail: "Load earlier messages"
+  paging through `/api/herdr/chat?before=<start>` with the reading position
+  held (ArkUI `maintainVisibleContentPosition`), jumps that load pages on
+  the way (`loadUntil`), and the right-edge scrubber of `/api/herdr/chat/turns`
+  — every message the session sent as a tick, the one being read lit, a
+  page of ticks at rest on long chats, hold-and-drag with a message card,
+  and release-to-jump, as on Android.
 
 The API fields and endpoints mirror Android and `alma-server`:
 `PUT/DELETE /api/threads/:id/scheduled-send`,
@@ -55,9 +62,8 @@ are not counted as missing parity in the current wave.
 Agents/herdr now has its first usable surface. It is not full parity yet.
 Remaining phases are:
 
-1. Persistent herdr snapshots, older chat pages, the turn rail, full tool
-   rendering, todos, settings/model/effort display, approvals/questions in
-   the pane, and prompt take-back.
+1. Full tool rendering, todos, settings/model/effort display, approvals and
+   questions in the pane, prompt take-back, and herdr find.
 2. Launch settings, permissions, goals, scheduled sends, and restart.
 3. Dock surfaces: files, changes, Git, terminal, outputs, and simulator.
 4. Organization: pins, groups, later, snooze, archives, boards, PRs, and
