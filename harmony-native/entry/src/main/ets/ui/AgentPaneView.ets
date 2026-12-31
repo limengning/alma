@@ -788,11 +788,13 @@ export struct AgentPaneView {
         .alignItems(HorizontalAlign.Start)
         .layoutWeight(1)
         Button(this.findOpen ? '×' : 'Find')
-          .fontSize(18)
+          .fontSize(13)
           .fontColor(this.p().foreground)
-          .backgroundColor(Color.Transparent)
-          .width(32)
-          .height(38)
+          .backgroundColor(this.p().secondary)
+          .height(32)
+          .borderRadius(16)
+          .padding({ left: 12, right: 12 })
+          .margin({ left: 6 })
           .onClick(() => {
             this.findOpen = !this.findOpen;
             this.findQuery = '';
@@ -878,7 +880,7 @@ export struct AgentPaneView {
           Text(this.findTotal > 0 ? String(this.findIndex + 1) + '/' + String(this.findTotal) : '0/0')
             .fontSize(12)
             .fontColor(this.p().mutedForeground)
-          Button('▲')
+          Button('<')
             .fontSize(14)
             .fontColor(this.p().foreground)
             .backgroundColor(this.p().secondary)
@@ -889,7 +891,7 @@ export struct AgentPaneView {
             .onClick(() => {
               this.findStep(-1);
             })
-          Button('▼')
+          Button('>')
             .fontSize(14)
             .fontColor(this.p().foreground)
             .backgroundColor(this.p().secondary)
