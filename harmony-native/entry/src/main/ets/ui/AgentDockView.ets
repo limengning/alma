@@ -1,4 +1,5 @@
 import { AppModel } from '../core/AppModel';
+import { Attachments } from '../core/Attachments';
 import { J } from '../core/Json';
 import { Palette, Theme } from './Theme';
 
@@ -198,6 +199,14 @@ export struct AgentDockView {
     return out;
   }
 
+  private gitAhead(): number {
+    return this.git !== null && this.git.isObj() ? (this.git.num('ahead') ?? 0) : 0;
+  }
+
+  private gitBehind(): number {
+    return this.git !== null && this.git.isObj() ? (this.git.num('behind') ?? 0) : 0;
+  }
+
   private rebuildGitRows(): void {
     const rows: GitRow[] = [];
     if (this.git === null || !this.git.isObj()) {
@@ -304,6 +313,75 @@ export struct AgentDockView {
     }).catch((e: Error) => {
       this.gitBusy = false;
       this.gitNote = e.message;
+    });
+  }
+
+  private gitSync(push: boolean): void {
+    const agents = this.agents();
+    if (agents === null || this.wsId.length === 0 || this.gitBusy) {
+      return;
+    }
+    this.gitBusy = true;
+    this.gitNote = '';
+    const run = push ? agents.gitPush(this.wsId) : agents.gitPull(this.wsId);
+    run.then(() => {
+      this.gitBusy = false;
+      this.loadGit();
+    }).catch((e: Error) => {
+      this.gitBusy = false;
+      this.gitNote = e.message;
+    });
+  }
+
+  private discardDiff(): void {
+    const agents = this.agents();
+    if (agents === null || this.wsId.length === 0 || this.diffStaged || this.gitBusy) {
+      return;
+    }
+    this.gitBusy = true;
+    agents.gitDiscard(this.wsId, [this.diffOpen]).then(() => {
+      this.gitBusy = false;
+      this.diffOpen = '';
+      this.diffText = '';
+      this.loadGit();
+    }).catch((e: Error) => {
+      this.gitBusy = false;
+    });
+  }
+
+  private upload(): void {
+    if (this.fileBusy) {
+      return;
+    }
+    this.fileBusy = true;
+    this.note = '';
+    Attachments.pickFiles().then((result) => {
+      const agents = this.agents();
+      const file = result.files.length > 0 ? result.files[0] : null;
+      if (file === null) {
+        this.fileBusy = false;
+        const err = result.error;
+        if (err !== null && err.length > 0) {
+          this.note = err;
+        }
+        return;
+      }
+      if (agents === null) {
+        this.fileBusy = false;
+        return;
+      }
+      const comma = file.dataURL.indexOf(',');
+      const b64 = comma >= 0 ? file.dataURL.substring(comma + 1) : '';
+      agents.panePut(this.paneId, file.filename, b64).then(() => {
+        this.fileBusy = false;
+        this.loadFiles();
+      }).catch((e: Error) => {
+        this.fileBusy = false;
+        this.note = e.message;
+      });
+    }).catch((e: Error) => {
+      this.fileBusy = false;
+      this.note = e.message;
     });
   }
 
@@ -478,6 +556,20 @@ export struct AgentDockView {
               this.up();
             })
         }
+        if (this.mode === 'files') {
+          Button('Upload')
+            .fontSize(11)
+            .fontColor(this.p().foreground)
+            .backgroundColor(this.p().secondary)
+            .height(26)
+            .borderRadius(13)
+            .padding({ left: 8, right: 8 })
+            .margin({ right: 6 })
+            .enabled(!this.fileBusy)
+            .onClick(() => {
+              this.upload();
+            })
+        }
         if (this.mode === 'changes' && this.gitRows.length > 0) {
           Button(this.gitBusy ? '…' : 'Stage all')
             .fontSize(11)
@@ -552,7 +644,50 @@ export struct AgentDockView {
         .layoutWeight(1)
         .scrollBar(BarState.Auto)
       } else if (this.mode === 'changes') {
-        Scroll() {
+        Column() {
+          if (this.gitAhead() > 0) {
+            Row() {
+              Text(String(this.gitAhead()) + ' ahead of ' + (this.git === null ? 'the remote' : (this.git!.str('upstream') ?? 'the remote')))
+                .fontSize(12)
+                .fontColor(this.p().statusWaiting)
+                .layoutWeight(1)
+              Button('Push')
+                .fontSize(11)
+                .fontColor(this.p().foreground)
+                .backgroundColor(this.p().secondary)
+                .height(26)
+                .borderRadius(13)
+                .padding({ left: 10, right: 10 })
+                .enabled(!this.gitBusy)
+                .onClick(() => {
+                  this.gitSync(true);
+                })
+            }
+            .width('100%')
+            .padding({ left: 16, right: 16, bottom: 4 })
+          }
+          if (this.gitBehind() > 0) {
+            Row() {
+              Text(String(this.gitBehind()) + ' behind — pull to update')
+                .fontSize(12)
+                .fontColor(this.p().statusWaiting)
+                .layoutWeight(1)
+              Button('Pull')
+                .fontSize(11)
+                .fontColor(this.p().foreground)
+                .backgroundColor(this.p().secondary)
+                .height(26)
+                .borderRadius(13)
+                .padding({ left: 10, right: 10 })
+                .enabled(!this.gitBusy)
+                .onClick(() => {
+                  this.gitSync(false);
+                })
+            }
+            .width('100%')
+            .padding({ left: 16, right: 16, bottom: 4 })
+          }
+          Scroll() {
           Column() {
             if (this.gitNote.length > 0) {
               Text(this.gitNote)
@@ -665,6 +800,9 @@ export struct AgentDockView {
         }
         .layoutWeight(1)
         .scrollBar(BarState.Auto)
+        }
+        .width('100%')
+        .layoutWeight(1)
       } else {
         Column() {
           Scroll() {
@@ -806,6 +944,15 @@ export struct AgentDockView {
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
               .layoutWeight(1)
+            if (!this.diffStaged) {
+              Text('Discard')
+                .fontSize(11)
+                .fontColor(this.p().destructive)
+                .padding({ left: 6, right: 6 })
+                .onClick(() => {
+                  this.discardDiff();
+                })
+            }
             Text('×')
               .fontSize(14)
               .fontColor(this.p().mutedForeground)

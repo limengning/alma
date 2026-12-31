@@ -6,6 +6,11 @@ import { ChatThread } from '../core/Models';
 import { scanPairingQr } from './PairingView';
 import { Palette, Theme } from './Theme';
 
+class ThreadTrashRow {
+  id: string = '';
+  title: string = '';
+}
+
 @Component
 export struct ThreadsView {
   private app: AppModel = AppModel.shared();
@@ -19,6 +24,9 @@ export struct ThreadsView {
   @State addError: string = '';
   @State scanning: boolean = false;
   @State showArchived: boolean = false;
+  @State trashOpen: boolean = false;
+  @State trashBusy: boolean = false;
+  @State trashRows: ThreadTrashRow[] = [];
 
   aboutToAppear(): void {
     this.listener = () => {
@@ -110,6 +118,67 @@ export struct ThreadsView {
     this.app.archivedOpen = true;
     this.query = '';
     this.closeMenu();
+  }
+
+  /** The chats in the computer's trash, for the Recently deleted sheet. */
+  private openTrash(): void {
+    if (this.trashBusy) {
+      return;
+    }
+    this.trashOpen = true;
+    this.trashBusy = true;
+    const api = this.app.apiNow();
+    if (api === null) {
+      this.trashBusy = false;
+      return;
+    }
+    api.trashedThreads().then((rows) => {
+      this.trashBusy = false;
+      const out: ThreadTrashRow[] = [];
+      if (rows !== null) {
+        for (const row of rows) {
+          const item = new ThreadTrashRow();
+          item.id = row.str('id') ?? '';
+          item.title = row.str('title') ?? row.str('name') ?? item.id;
+          if (item.id.length > 0) {
+            out.push(item);
+          }
+        }
+      }
+      this.trashRows = out;
+    }).catch((e: Error) => {
+      this.trashBusy = false;
+    });
+  }
+
+  private restoreTrashed(id: string): void {
+    const api = this.app.apiNow();
+    if (api === null || this.trashBusy) {
+      return;
+    }
+    this.trashBusy = true;
+    api.restoreTrashed(id).then(() => {
+      this.trashBusy = false;
+      this.trashOpen = false;
+      this.app.refreshThreads().catch((e: Error) => {
+      });
+    }).catch((e: Error) => {
+      this.trashBusy = false;
+    });
+  }
+
+  private purgeTrashed(id: string): void {
+    const api = this.app.apiNow();
+    if (api === null || this.trashBusy) {
+      return;
+    }
+    this.trashBusy = true;
+    api.purgeTrashed(id).then(() => {
+      this.trashBusy = false;
+      this.openTrash();
+    }).catch((e: Error) => {
+      this.trashBusy = false;
+    });
   }
 
   private leaveArchived(): void {
@@ -766,6 +835,17 @@ export struct ThreadsView {
           })
         }
 
+        if (!this.showArchived) {
+          Text('Recently deleted')
+            .fontSize(13)
+            .fontColor(this.p().mutedForeground)
+            .width('100%')
+            .padding({ left: 16, right: 16, top: 4, bottom: 4 })
+            .onClick(() => {
+              this.openTrash();
+            })
+        }
+
         if (!this.showArchived && this.visibleThreads().length > 0) {
           Row() {
             Button('+ New chat')
@@ -1067,6 +1147,78 @@ export struct ThreadsView {
           .width('100%')
           .margin({ top: 10, bottom: 8 })
         }
+        .width('100%')
+        .padding({ left: 18, right: 18, top: 18, bottom: 24 })
+        .backgroundColor(this.p().popover)
+        .borderRadius({ topLeft: 22, topRight: 22 })
+        .border({ width: { top: 1 }, color: this.p().border })
+        .constraintSize({ maxHeight: '82%' })
+      }
+
+      // Recently deleted: chats the computer keeps in its trash.
+      if (this.trashOpen) {
+        Column({ space: 8 }) {
+          Row() {
+            Text('Recently deleted')
+              .fontSize(15)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.p().foreground)
+              .layoutWeight(1)
+            Text('×')
+              .fontSize(14)
+              .fontColor(this.p().mutedForeground)
+              .padding(6)
+              .onClick(() => {
+                this.trashOpen = false;
+              })
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Center)
+          if (this.trashRows.length === 0) {
+            Text(this.trashBusy ? 'Asking the computer…' : 'The trash is empty.')
+              .fontSize(12)
+              .fontColor(this.p().mutedForeground)
+              .width('100%')
+          } else {
+            Scroll() {
+              Column() {
+                ForEach(this.trashRows, (row: ThreadTrashRow) => {
+                  Row() {
+                    Text(row.title)
+                      .fontSize(13)
+                      .fontColor(this.p().foreground)
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      .layoutWeight(1)
+                    Text('Restore')
+                      .fontSize(11)
+                      .fontColor(this.p().primary)
+                      .padding({ left: 8, right: 8 })
+                      .onClick(() => {
+                        this.restoreTrashed(row.id);
+                      })
+                    Text('Delete')
+                      .fontSize(11)
+                      .fontColor(this.p().destructive)
+                      .padding({ left: 8, right: 8 })
+                      .onClick(() => {
+                        this.purgeTrashed(row.id);
+                      })
+                  }
+                  .width('100%')
+                  .padding({ left: 12, right: 12, top: 10, bottom: 10 })
+                  .backgroundColor(this.p().secondary)
+                  .borderRadius(10)
+                  .margin({ bottom: 6 })
+                }, (row: ThreadTrashRow) => row.id)
+              }
+              .width('100%')
+            }
+            .height(280)
+            .scrollBar(BarState.Auto)
+          }
+        }
+        .alignItems(HorizontalAlign.Start)
         .width('100%')
         .padding({ left: 18, right: 18, top: 18, bottom: 24 })
         .backgroundColor(this.p().popover)

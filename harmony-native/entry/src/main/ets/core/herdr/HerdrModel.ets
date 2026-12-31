@@ -575,6 +575,24 @@ export class HerdrModel {
     return this.restPost('/api/workspaces/' + encodeQueryComponent(workspaceId) + '/git/commit', J.vObj(body));
   }
 
+  async gitPush(workspaceId: string): Promise<J | null> {
+    return this.restPost('/api/workspaces/' + encodeQueryComponent(workspaceId) + '/git/push', J.vObj(new Map<string, J>()));
+  }
+
+  async gitPull(workspaceId: string): Promise<J | null> {
+    return this.restPost('/api/workspaces/' + encodeQueryComponent(workspaceId) + '/git/pull', J.vObj(new Map<string, J>()));
+  }
+
+  /** Forks the session at a message into a new branch
+   *  (mode: 'before' | 'after'; the answer carries the pane to open). */
+  async forkPane(paneID: string, messageId: string, mode: string): Promise<J | null> {
+    const body = new Map<string, J>();
+    body.set('pane_id', J.vStr(paneID));
+    body.set('message_id', J.vStr(messageId));
+    body.set('mode', J.vStr(mode));
+    return this.restPost('/api/herdr/branch', J.vObj(body));
+  }
+
   /** Merges the pane's open pull request (`gh pr merge`). */
   async mergePr(paneID: string, number: number): Promise<J | null> {
     const body = new Map<string, J>();

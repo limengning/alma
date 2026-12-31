@@ -3,6 +3,7 @@ import { AgentChatModel, HerdrChatItem, HerdrChatKind, HerdrChatTool, HerdrChatT
 import { HerdrPane, HerdrStatus, HerdrStatusUtil } from '../core/herdr/HerdrModels';
 import { J } from '../core/Json';
 import { PendingPrompt, PromptOption } from '../core/herdr/Prompt';
+import { replyOffers } from '../core/ReplyOffers';
 import { Palette, Theme } from './Theme';
 import { AgentDockView } from './AgentDockView';
 import { RailMark, TurnRail } from './TurnRail';
@@ -377,6 +378,28 @@ export struct AgentPaneView {
         chat.startOver();
         this.tick = this.app.tick;
         this.syncChat();
+      }
+    }).catch((e: Error) => {
+      this.rewindBusy = false;
+    });
+  }
+
+  /** Forks the session at this message into a new branch, and opens the
+   *  pane the computer answers with. */
+  private forkHere(): void {
+    const chat = this.chat();
+    const id = this.takeBackId;
+    const agents = this.app.agents;
+    if (chat === null || agents === null || id.length === 0 || this.rewindBusy) {
+      return;
+    }
+    this.rewindBusy = true;
+    agents.forkPane(this.paneId, id, 'before').then((json) => {
+      this.rewindBusy = false;
+      this.takeBackId = '';
+      const paneId = json === null ? null : json.str('pane_id');
+      if (paneId !== null && paneId.length > 0) {
+        this.app.openAgentPane(paneId);
       }
     }).catch((e: Error) => {
       this.rewindBusy = false;
@@ -970,24 +993,27 @@ export struct AgentPaneView {
     }
     this.repliesKey = key;
     agents.suggestedReplies(lastReply, lastAsk).then((json) => {
-      if (json === null || !json.isObj()) {
+      if (json !== null && json.isObj() && (json.bool('made') ?? false) === true) {
+        const list = json.arr('replies');
+        const out: string[] = [];
+        if (list !== null) {
+          for (const item of list) {
+            const text = item.asString() ?? '';
+            if (text.length > 0 && out.length < 3) {
+              out.push(text);
+            }
+          }
+        }
+        this.replies = out;
         return;
       }
-      if ((json.bool('made') ?? false) !== true) {
+      if (json !== null && json.isObj() && (json.str('reason') ?? '') === 'off') {
+        // The computer's suggestions are off: no chips at all.
         this.replies = [];
         return;
       }
-      const list = json.arr('replies');
-      const out: string[] = [];
-      if (list !== null) {
-        for (const item of list) {
-          const text = item.asString() ?? '';
-          if (text.length > 0 && out.length < 3) {
-            out.push(text);
-          }
-        }
-      }
-      this.replies = out;
+      // No tool model (or it failed): read what the message offered.
+      this.replies = replyOffers(lastReply, 3);
     }).catch((e: Error) => {
     });
   }
@@ -1725,6 +1751,14 @@ export struct AgentPaneView {
                   }
                 }
               }
+              Button('Fork from here instead')
+                .fontSize(12)
+                .fontColor(this.p().primary)
+                .backgroundColor(Color.Transparent)
+                .height(30)
+                .onClick(() => {
+                  this.forkHere();
+                })
               Button('Cancel')
                 .fontSize(12)
                 .fontColor(this.p().mutedForeground)

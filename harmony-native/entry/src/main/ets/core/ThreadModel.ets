@@ -118,6 +118,18 @@ export class QueuedSend {
   }
 }
 
+export class SlashItem {
+  name: string = '';
+  description: string = '';
+  insert: string = '';
+
+  constructor(name: string, description: string, insert: string) {
+    this.name = name;
+    this.description = description;
+    this.insert = insert;
+  }
+}
+
 export class ThreadModel {
   static readonly tailPage: number = 60;
   static readonly earlierPage: number = 200;
@@ -1300,6 +1312,56 @@ export class ThreadModel {
     const r = this.replying;
     this.replying = null;
     return r;
+  }
+
+  /** The computer's skills, saved prompts and plugin commands, for the
+   *  composer's "/" list. An older computer (or no link) leaves it empty. */
+  async slashItems(): Promise<SlashItem[]> {
+    const api = this.api();
+    if (api === null) {
+      return [];
+    }
+    const out: SlashItem[] = [];
+    try {
+      const skills = await api.skills();
+      if (skills !== null) {
+        for (const s of skills) {
+          const name = s.str('name') ?? '';
+          if (name.length > 0) {
+            out.push(new SlashItem('/' + name, s.str('description') ?? '', '/' + name + ' '));
+          }
+        }
+      }
+    } catch (e) {
+    }
+    try {
+      const prompts = await api.prompts();
+      if (prompts !== null) {
+        for (const p of prompts) {
+          const name = p.str('name') ?? '';
+          const content = p.str('content') ?? '';
+          if (name.length > 0 && content.length > 0) {
+            out.push(new SlashItem(name, 'Prompt', content));
+          }
+        }
+      }
+    } catch (e) {
+    }
+    try {
+      const commands = await api.pluginCommands();
+      if (commands !== null) {
+        for (const c of commands) {
+          const title = c.str('title') ?? '';
+          const id = c.str('id') ?? '';
+          const name = title.length > 0 ? title : id;
+          if (name.length > 0) {
+            out.push(new SlashItem('/' + name, c.str('description') ?? '', '/' + id + ' '));
+          }
+        }
+      }
+    } catch (e) {
+    }
+    return out;
   }
 
   isListed(messageId: string): boolean {

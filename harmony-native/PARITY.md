@@ -100,16 +100,8 @@ Remaining phases are:
    panels fall to the numbered-option path.
 3. Organization: pins show no pin marker on rows yet; groups render as
    chips, not sections.
-2. Launch settings, permissions, goals, scheduled sends, and restart.
-3. Dock surfaces: files, changes, Git, terminal, outputs, and simulator.
-4. Organization: pins, groups, later, snooze, archives, boards, PRs, and
-   fleet/legion surfaces.
-
-Other Android-visible chat/thread surfaces still to compare and port
-include skills and slash commands, plugin commands, composer references,
-project/folder grouping, GTD states beyond archived, recently deleted
-restore/purge, live translation, image annotation, and PIP-style
-surfaces. Voice notes and transcription are already present.
+4. Chat: live translation, image annotation and PIP surfaces remain.
+5. Composer references (@-mentions) remain.
 
 ## Validation limit
 

@@ -6,7 +6,7 @@ import { PendingApproval, PendingQuestion, QuestionAnswer, QuestionOption, UserQ
 import { ChatMessage, MessageRole, ModelInfo, OutgoingFile, ScheduledSend, VoiceNote, Workspace } from '../core/Models';
 import { QuickPhrases } from '../core/QuickPhrases';
 import { RowKeys } from '../core/ThreadLedger';
-import { ComposerFile, QueuedSend, ThreadModel } from '../core/ThreadModel';
+import { ComposerFile, QueuedSend, SlashItem, ThreadModel } from '../core/ThreadModel';
 import { VoiceNoteFiles } from '../core/VoiceNotes';
 import { VoiceOut } from '../core/VoiceOut';
 import { VoiceNotePlayer } from '../core/VoicePlayer';
@@ -61,6 +61,8 @@ export struct ChatView {
   @State clock: number = 0;
   @State voiceTick: number = 0;
   @State swipeOffset: number = 0;
+  @State slashItems: SlashItem[] = [];
+  private slashFetched: boolean = false;
 
   private model: ThreadModel | null = null;
   private rowCache: Map<string, MessageRowState> = new Map<string, MessageRowState>();
@@ -314,6 +316,13 @@ export struct ChatView {
     const m = this.app.currentThreadModel();
     this.model = m;
     this.syncRetryTimer(m);
+    if (m !== null && !this.slashFetched) {
+      this.slashFetched = true;
+      m.slashItems().then((items: SlashItem[]) => {
+        this.slashItems = items;
+      }).catch((e: Error) => {
+      });
+    }
     if (m === null) {
       if (this.lastModel !== null) {
         const old = this.lastModel;
@@ -1137,8 +1146,28 @@ export struct ChatView {
     }, 80);
   }
 
-  private quickPhrases(): string[] {
-    return this.tick >= 0 ? QuickPhrases.phrases().slice(0, QuickPhrases.limit) : [];
+  /** The "/" entries for what is typed: skills, prompts and plugin
+   *  commands by their name's first letters. */
+  private slashMatches(): SlashItem[] {
+    const draft = this.draft;
+    if (draft.length < 2 || draft.charAt(0) !== '/') {
+      return [];
+    }
+    const at = draft.indexOf(' ');
+    if (at >= 0) {
+      return [];
+    }
+    const q = draft.substring(1).toLowerCase();
+    return this.slashItems.filter((item: SlashItem): boolean =>
+      item.name.toLowerCase().startsWith(q)).slice(0, 8);
+  }
+
+  private insertSlash(item: SlashItem): void {
+    this.draft = item.insert;
+    this.persistDraft(this.model);
+  }
+
+  private quickPhrases(): string[] {    return this.tick >= 0 ? QuickPhrases.phrases().slice(0, QuickPhrases.limit) : [];
   }
 
   private pickQuickPhrase(value: string): void {
@@ -1757,6 +1786,14 @@ export struct ChatView {
                   foldsThinking: this.foldsThinking()
                 })
               }
+              .gesture(PanGesture({ fingers: 1, direction: PanDirection.Left, distance: 60 })
+                .onActionEnd(() => {
+                  const m = this.model;
+                  if (m === null || row.message.isOptimistic()) {
+                    return;
+                  }
+                  m.beginReply(row.message, row.message.plainText());
+                }))
             }, (row: MessageRowState) => row.key)
             if (this.m().compaction === 'running') {
               ListItem() {
@@ -2499,6 +2536,35 @@ export struct ChatView {
                 .alignItems(VerticalAlign.Center)
               }
             } else {
+              if (this.slashMatches().length > 0) {
+                Column() {
+                  ForEach(this.slashMatches(), (item: SlashItem) => {
+                    Row() {
+                      Text(item.name)
+                        .fontSize(13)
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(this.p().foreground)
+                      Text(item.description)
+                        .fontSize(11)
+                        .fontColor(this.p().mutedForeground)
+                        .maxLines(1)
+                        .textOverflow({ overflow: TextOverflow.Ellipsis })
+                        .margin({ left: 8 })
+                        .layoutWeight(1)
+                    }
+                    .width('100%')
+                    .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+                    .onClick(() => {
+                      this.insertSlash(item);
+                    })
+                  }, (item: SlashItem) => item.name + ':' + item.insert.length)
+                }
+                .width('100%')
+                .backgroundColor(this.p().popover)
+                .borderRadius(12)
+                .border({ width: 0.5, color: this.p().border })
+                .margin({ bottom: 4 })
+              }
               Row() {
                 Button('+')
                   .fontSize(20)

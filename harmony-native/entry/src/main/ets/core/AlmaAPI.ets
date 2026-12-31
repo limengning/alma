@@ -861,6 +861,61 @@ export class AlmaAPI {
     return out;
   }
 
+  /** The computer's skills, for the composer's "/" list. */
+  async skills(): Promise<J[] | null> {
+    const r = await this.backend.get('/api/skills');
+    if (r.status === 404) {
+      return null;
+    }
+    const json = this.check(r).json();
+    const arr = json === null ? null : json.arr('skills');
+    return arr;
+  }
+
+  /** The saved prompts a "/" menu lists for what is typed after it. */
+  async prompts(): Promise<J[] | null> {
+    const r = await this.backend.get('/api/prompts');
+    if (r.status === 404) {
+      return null;
+    }
+    const json = this.check(r).json();
+    return json === null ? null : json.asArray();
+  }
+
+  /** The commands the computer's plugins registered, as the desktop's
+   *  "/" lists them. */
+  async pluginCommands(): Promise<J[] | null> {
+    const r = await this.backend.get('/api/plugins/commands');
+    if (r.status === 404) {
+      return null;
+    }
+    const json = this.check(r).json();
+    return json === null ? null : json.asArray();
+  }
+
+  /** The chats in the trash, oldest first. */
+  async trashedThreads(): Promise<J[] | null> {
+    const r = await this.backend.get('/api/trash/threads');
+    if (r.status === 404) {
+      return null;
+    }
+    const json = this.check(r).json();
+    const arr = json === null ? null : json.arr('threads');
+    return arr;
+  }
+
+  /** Puts a trashed chat back as it was. */
+  async restoreTrashed(id: string): Promise<boolean> {
+    const r = await this.backend.post('/api/trash/threads/' + encodeQueryComponent(id) + '/restore', J.vObj(new Map<string, J>()));
+    return r.isOK();
+  }
+
+  /** Deletes a trashed chat for good. */
+  async purgeTrashed(id: string): Promise<boolean> {
+    const r = await this.backend.del('/api/trash/threads/' + encodeQueryComponent(id));
+    return r.isOK();
+  }
+
   async createThread(
     title: string,
     model: string | null,
