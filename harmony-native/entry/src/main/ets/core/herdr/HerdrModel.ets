@@ -369,6 +369,29 @@ export class HerdrModel {
     return this.restGet('/api/herdr/groups');
   }
 
+  /** Replaces the groups map (tab id → group name). */
+  async setGroups(groups: J): Promise<J | null> {
+    const body = new Map<string, J>();
+    body.set('groups', groups);
+    return this.restPut('/api/herdr/groups', J.vObj(body));
+  }
+
+  /** Renames a tab (`tab.rename`). */
+  async renameTab(tabID: string, label: string): Promise<void> {
+    const params = new Map<string, J>();
+    params.set('tab_id', J.vStr(tabID));
+    params.set('label', J.vStr(label));
+    await this.rpc('tab.rename', J.vObj(params));
+  }
+
+  /** Renames a workspace (`workspace.rename`). */
+  async renameWorkspace(workspaceID: string, label: string): Promise<void> {
+    const params = new Map<string, J>();
+    params.set('workspace_id', J.vStr(workspaceID));
+    params.set('label', J.vStr(label));
+    await this.rpc('workspace.rename', J.vObj(params));
+  }
+
   /** Tabs set aside for later; `tabs` maps a tab id to its wake time. */
   async later(): Promise<J | null> {
     return this.restGet('/api/herdr/later');
@@ -487,6 +510,113 @@ export class HerdrModel {
       '&path=' + encodeQueryComponent(path) + '&maxBytes=400000');
   }
 
+  /** Puts a file into the pane's folder, as the dock's upload does: base64
+   *  in one part (small files only; the relay caps a message at 32 MiB). */
+  async panePut(paneID: string, name: string, base64: string): Promise<J | null> {
+    const body = new Map<string, J>();
+    body.set('pane', J.vStr(paneID));
+    body.set('name', J.vStr(name));
+    body.set('data', J.vStr(base64));
+    return this.restPost('/api/herdr/put', J.vObj(body));
+  }
+
+  /** The workspace row a folder belongs to, for its git
+   *  (`/api/workspaces/resolve-path`). */
+  async resolveWorkspace(path: string): Promise<J | null> {
+    const body = new Map<string, J>();
+    body.set('path', J.vStr(path));
+    return this.restPost('/api/workspaces/resolve-path', J.vObj(body));
+  }
+
+  /** The folder's git: branch, ahead/behind, staged and unstaged files. */
+  async gitStatus(workspaceId: string): Promise<J | null> {
+    return this.restGet('/api/workspaces/' + encodeQueryComponent(workspaceId) + '/git/status');
+  }
+
+  /** One file's diff, or the whole working tree's when `path` is null. */
+  async gitDiff(workspaceId: string, path: string | null, staged: boolean): Promise<string> {
+    let query = '?staged=' + (staged ? 'true' : 'false');
+    if (path !== null) {
+      query += '&path=' + encodeQueryComponent(path);
+    }
+    const json = await this.restGet('/api/workspaces/' + encodeQueryComponent(workspaceId) + '/git/diff' + query);
+    return json === null ? '' : (json.str('diff') ?? '');
+  }
+
+  async gitStage(workspaceId: string, paths: string[], staged: boolean): Promise<J | null> {
+    const body = new Map<string, J>();
+    const list: J[] = [];
+    for (const path of paths) {
+      list.push(J.vStr(path));
+    }
+    body.set('paths', J.vArr(list));
+    const route = staged ? 'stage' : 'unstage';
+    return this.restPost('/api/workspaces/' + encodeQueryComponent(workspaceId) + '/git/' + route, J.vObj(body));
+  }
+
+  async gitStageAll(workspaceId: string, staged: boolean): Promise<J | null> {
+    const route = staged ? 'stage-all' : 'unstage-all';
+    return this.restPost('/api/workspaces/' + encodeQueryComponent(workspaceId) + '/git/' + route, J.vObj(new Map<string, J>()));
+  }
+
+  async gitDiscard(workspaceId: string, paths: string[]): Promise<J | null> {
+    const body = new Map<string, J>();
+    const list: J[] = [];
+    for (const path of paths) {
+      list.push(J.vStr(path));
+    }
+    body.set('paths', J.vArr(list));
+    return this.restPost('/api/workspaces/' + encodeQueryComponent(workspaceId) + '/git/discard', J.vObj(body));
+  }
+
+  async gitCommit(workspaceId: string, message: string): Promise<J | null> {
+    const body = new Map<string, J>();
+    body.set('message', J.vStr(message));
+    return this.restPost('/api/workspaces/' + encodeQueryComponent(workspaceId) + '/git/commit', J.vObj(body));
+  }
+
+  /** Merges the pane's open pull request (`gh pr merge`). */
+  async mergePr(paneID: string, number: number): Promise<J | null> {
+    const body = new Map<string, J>();
+    body.set('pane', J.vStr(paneID));
+    body.set('number', J.vNum(number));
+    return this.restPost('/api/herdr/pr/merge', J.vObj(body));
+  }
+
+  /** The pull request on each pane's folder, by pane id. */
+  async panePrs(): Promise<J | null> {
+    return this.restGet('/api/herdr/prs');
+  }
+
+  /** The goal and loop each pane keeps, by pane id. */
+  async ongoing(paneID: string): Promise<J | null> {
+    return this.restGet('/api/herdr/ongoing?pane=' + encodeQueryComponent(paneID));
+  }
+
+  /** A chat's recap, for when the reader comes back. */
+  async recap(paneID: string): Promise<J | null> {
+    return this.restGet('/api/herdr/recap?pane=' + encodeQueryComponent(paneID));
+  }
+
+  /** The replies a finished turn suggests, from its last reply and the ask
+   *  before it (`replies.ts`). */
+  async suggestedReplies(reply: string, ask: string): Promise<J | null> {
+    const body = new Map<string, J>();
+    body.set('reply', J.vStr(reply));
+    body.set('ask', J.vStr(ask));
+    return this.restPost('/api/herdr/replies', J.vObj(body));
+  }
+
+  /** A subagent's transcript (an Agent/Task tool call), one page. */
+  async subagent(paneID: string, tool: string, before: number, limit: number): Promise<J | null> {
+    let path = '/api/herdr/subagent?pane=' + encodeQueryComponent(paneID) +
+      '&tool=' + encodeQueryComponent(tool) + '&limit=' + String(limit);
+    if (before >= 0) {
+      path += '&before=' + String(before);
+    }
+    return this.restGet(path);
+  }
+
   private wait(ms: number): Promise<void> {
     return new Promise<void>((resolve) => {
       setTimeout(resolve, ms);
@@ -511,6 +641,9 @@ export class HerdrChatTool {
   result: string | null = null;
   isError: boolean = false;
   done: boolean = false;
+  /** The call's arguments as the transcript records them (trimmed), for
+   *  the per-tool views: Edit's diff, Write's content, Bash's command. */
+  input: J | null = null;
 
   static parse(json: J | null): HerdrChatTool | null {
     if (json === null || !json.isObj()) {
@@ -528,6 +661,7 @@ export class HerdrChatTool {
     out.result = json.str('result');
     out.isError = json.bool('is_error') ?? false;
     out.done = json.bool('done') ?? false;
+    out.input = json.get('input');
     return out;
   }
 }

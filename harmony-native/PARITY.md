@@ -46,10 +46,21 @@ The first parity wave adds:
   (`/api/herdr/files`, text files through `/api/herdr/files/content`), and
   the pane's screen as text (`pane.read`).
 - Agents home controls: a new agent chat launched on the computer
-  (`/api/herdr/launch`, agent and workspace picked, first prompt), a tab's
-  menu (pin, mute, sleep/wake, restart, permission mode ask/auto, archive),
-  and the archive list opened again (`/api/herdr/archive`,
-  `/api/herdr/archive/reopen`).
+  (`/api/herdr/launch`, agent and workspace picked, first prompt, launch
+  arguments, worktree, permission mode), a tab's menu (pin, mute,
+  sleep/wake, restart, permission mode ask/auto, archive, group, later,
+  rename workspace, merge PR), and the archive list opened again
+  (`/api/herdr/archive`, `/api/herdr/archive/reopen`).
+- The pane's schedules: a scheduled send (presets and a date/time picker,
+  the pending strip with send-now and cancel) and scheduled resume
+  (presets and cancel-resume) through the pane's menu.
+- The pane's extras: the goal/loop chip (`/api/herdr/ongoing`), the recap
+  card (`/api/herdr/recap`), suggested replies over the composer
+  (`/api/herdr/replies`), subagent transcripts for Agent/Task tool calls
+  (`/api/herdr/subagent`), and find highlights in the matched rows.
+- Tool rendering by kind: Bash commands as a block, Edit and Write calls
+  as a colored +/- diff, subagent links on Agent/Task calls — read from
+  the transcript's trimmed tool input.
 
 The API fields and endpoints mirror Android and `alma-server`:
 `PUT/DELETE /api/threads/:id/scheduled-send`,
@@ -80,11 +91,15 @@ are not counted as missing parity in the current wave.
 Agents/herdr now has its first usable surface. It is not full parity yet.
 Remaining phases are:
 
-1. Todos are read but not yet editable; the dock has files and the screen
-   but not git changes, outputs, browser, or simulator; boards, PRs,
-   goals/keep-going, scheduled resume, worktree settings, subagent
-   transcripts, and per-tool rich rendering (diffs, images in results) are
-   still to port.
+1. Dock: file uploads are single-shot small files; Browser and Simulator
+   tabs remain; tool views beyond Bash/Edit/Write (per-tool cards, images
+   in results) still to port; todos stay read-only. Boards, fleet/legion
+   surfaces, launch catalog model picking, workspace icons, and herdr
+   scheduled-send presets synced with the desktop remain.
+2. Find has no in-text match marks beyond highlight; agy key-approval
+   panels fall to the numbered-option path.
+3. Organization: pins show no pin marker on rows yet; groups render as
+   chips, not sections.
 2. Launch settings, permissions, goals, scheduled sends, and restart.
 3. Dock surfaces: files, changes, Git, terminal, outputs, and simulator.
 4. Organization: pins, groups, later, snooze, archives, boards, PRs, and

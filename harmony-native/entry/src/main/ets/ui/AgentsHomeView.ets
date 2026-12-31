@@ -37,12 +37,81 @@ export struct AgentsHomeView {
   @State archivesOpen: boolean = false;
   @State archiveRows: ArchiveRow[] = [];
   @State archivesBusy: boolean = false;
+  @State groupsMap: Map<string, J> = new Map<string, J>();
+  @State laterMap: Map<string, number> = new Map<string, number>();
+  @State prMap: Map<string, J> = new Map<string, J>();
+  @State metaFetched: boolean = false;
+  @State groupNameOpen: boolean = false;
+  @State groupNameFor: string = '';
+  @State groupNameText: string = '';
+  @State laterOpenFor: string = '';
+  @State renameOpen: boolean = false;
+  @State renameWs: string = '';
+  @State renameText: string = '';
+  @State launchWorktree: boolean = false;
+  @State launchArgs: string = '';
+  @State launchPerm: string = '';
 
   aboutToAppear(): void {
     this.listener = () => {
       this.tick = this.app.tick;
+      this.fetchMeta();
     };
     this.app.addListener('agents-home', this.listener);
+    this.fetchMeta();
+  }
+
+  /** The computer's groups, later set and pull requests, once connected. */
+  private fetchMeta(): void {
+    const agents = this.agents();
+    if (agents === null || !agents.connected) {
+      return;
+    }
+    if (this.metaFetched) {
+      return;
+    }
+    this.metaFetched = true;
+    agents.groups().then((json) => {
+      const map: Map<string, J> = new Map<string, J>();
+      const groups = json === null ? null : json.get('groups');
+      const fields = groups === null ? null : groups.asObject();
+      if (fields !== null) {
+        fields.forEach((value: J, key: string) => {
+          map.set(key, value);
+        });
+      }
+      this.groupsMap = map;
+    }).catch((e: Error) => {
+    });
+    agents.later().then((json) => {
+      const map: Map<string, number> = new Map<string, number>();
+      const tabs = json === null ? null : json.get('tabs');
+      const fields = tabs === null ? null : tabs.asObject();
+      if (fields !== null) {
+        fields.forEach((value: J, key: string) => {
+          const at = value.asNum();
+          if (at !== null) {
+            map.set(key, at);
+          }
+        });
+      }
+      this.laterMap = map;
+    }).catch((e: Error) => {
+    });
+    agents.panePrs().then((json) => {
+      const map: Map<string, J> = new Map<string, J>();
+      const prs = json === null ? null : json.get('prs');
+      const fields = prs === null ? null : prs.asObject();
+      if (fields !== null) {
+        fields.forEach((value: J, key: string) => {
+          if (value.isObj()) {
+            map.set(key, value);
+          }
+        });
+      }
+      this.prMap = map;
+    }).catch((e: Error) => {
+    });
   }
 
   aboutToDisappear(): void {
@@ -305,6 +374,22 @@ export struct AgentsHomeView {
     body.set('workspace_id', J.vStr(this.launchWorkspace));
     body.set('agent', J.vStr(this.launchAgent));
     body.set('prompt', J.vStr(this.launchPrompt));
+    if (this.launchWorktree) {
+      body.set('worktree', J.vBool(true));
+    }
+    if (this.launchPerm.length > 0) {
+      body.set('permission_mode', J.vStr(this.launchPerm));
+    }
+    const args = this.launchArgs.trim();
+    if (args.length > 0) {
+      const list: J[] = [];
+      for (const part of args.split(/\s+/)) {
+        if (part.length > 0) {
+          list.push(J.vStr(part));
+        }
+      }
+      body.set('args', J.vArr(list));
+    }
     agents.launch(J.vObj(body)).then((json) => {
       this.launchBusy = false;
       if (json !== null) {
@@ -384,6 +469,97 @@ export struct AgentsHomeView {
 
   private menuPane(): HerdrPane | null {
     return this.menuPaneId.length === 0 ? null : this.snapshot().pane(this.menuPaneId);
+  }
+
+  private groupNameOf(tabId: string): string {
+    const group = this.groupsMap.get(tabId);
+    if (group === undefined || !group.isObj()) {
+      return '';
+    }
+    return group.str('name') ?? '';
+  }
+
+  /** Sets this tab's group, keeping the others (the map replaces all). */
+  private saveGroup(): void {
+    const agents = this.agents();
+    const tabId = this.groupNameFor;
+    const name = this.groupNameText.trim();
+    if (agents === null || tabId.length === 0) {
+      return;
+    }
+    const next: Map<string, J> = new Map<string, J>(this.groupsMap);
+    if (name.length === 0) {
+      next.delete(tabId);
+    } else {
+      const value = new Map<string, J>();
+      value.set('id', J.vStr(name.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').substring(0, 64)));
+      value.set('name', J.vStr(name));
+      next.set(tabId, J.vObj(value));
+    }
+    const fields = new Map<string, J>();
+    next.forEach((value: J, key: string) => {
+      fields.set(key, value);
+    });
+    agents.setGroups(J.vObj(fields)).then(() => {
+      this.groupsMap = next;
+      this.groupNameOpen = false;
+    }).catch((e: Error) => {
+      this.groupNameOpen = false;
+    });
+  }
+
+  private setLater(tabId: string, atMs: number | null): void {
+    const agents = this.agents();
+    if (agents === null) {
+      return;
+    }
+    const next: Map<string, number> = new Map<string, number>(this.laterMap);
+    if (atMs === null) {
+      next.delete(tabId);
+    } else {
+      next.set(tabId, atMs);
+    }
+    const value = new Map<string, J>();
+    next.forEach((at: number, key: string) => {
+      value.set(key, J.vNum(at));
+    });
+    agents.setLater(J.vObj(value)).then(() => {
+      this.laterMap = next;
+      this.laterOpenFor = '';
+    }).catch((e: Error) => {
+      this.laterOpenFor = '';
+    });
+  }
+
+  private saveRename(): void {
+    const agents = this.agents();
+    const label = this.renameText.trim();
+    if (agents === null || this.renameWs.length === 0 || label.length === 0) {
+      this.renameOpen = false;
+      return;
+    }
+    agents.renameWorkspace(this.renameWs, label).then(() => {
+      this.renameOpen = false;
+    }).catch((e: Error) => {
+      this.renameOpen = false;
+    });
+  }
+
+  private prOf(paneId: string): J | null {
+    const pr = this.prMap.get(paneId);
+    return pr === undefined ? null : pr;
+  }
+
+  /** The pane's open, mergeable pull request, or null. */
+  private prMergeable(paneId: string): J | null {
+    const pr = this.prOf(paneId);
+    if (pr === null || !pr.isObj()) {
+      return null;
+    }
+    if ((pr.str('state') ?? '') === 'OPEN' && (pr.str('mergeable') ?? '') === 'MERGEABLE') {
+      return pr;
+    }
+    return null;
   }
 
   build() {
@@ -556,6 +732,35 @@ export struct AgentsHomeView {
                           .fontColor(this.p().mutedForeground)
                           .maxLines(1)
                           .textOverflow({ overflow: TextOverflow.Ellipsis })
+                        Row({ space: 6 }) {
+                          if (this.groupNameOf(tab.id).length > 0) {
+                            Text(this.groupNameOf(tab.id))
+                              .fontSize(10)
+                              .fontColor(this.p().statusMerged)
+                              .backgroundColor(this.p().secondary)
+                              .borderRadius(8)
+                              .padding({ left: 6, right: 6, top: 1, bottom: 1 })
+                          }
+                          if (this.laterMap.has(tab.id)) {
+                            Text('Later')
+                              .fontSize(10)
+                              .fontColor(this.p().statusWaiting)
+                              .backgroundColor(this.p().secondary)
+                              .borderRadius(8)
+                              .padding({ left: 6, right: 6, top: 1, bottom: 1 })
+                          }
+                          ForEach(this.snapshot().panesForTab(tab), (pane: HerdrPane) => {
+                            if (this.prOf(pane.id) !== null) {
+                              Text('PR #' + String(this.prOf(pane.id)!.num('number') ?? 0))
+                                .fontSize(10)
+                                .fontColor(this.p().statusDone)
+                                .backgroundColor(this.p().secondary)
+                                .borderRadius(8)
+                                .padding({ left: 6, right: 6, top: 1, bottom: 1 })
+                            }
+                          }, (pane: HerdrPane) => pane.id + ':pr')
+                        }
+                        .margin({ top: 3 })
                       }
                       .alignItems(HorizontalAlign.Start)
                       .layoutWeight(1)
@@ -644,6 +849,58 @@ export struct AgentsHomeView {
           }
           .width('100%')
           if (this.menuPane() !== null) {
+            Button('Group…')
+              .fontSize(12)
+              .fontColor(this.p().foreground)
+              .backgroundColor(this.p().secondary)
+              .height(34)
+              .width('100%')
+              .onClick(() => {
+                this.groupNameFor = this.menuTabId;
+                this.groupNameText = this.groupNameOf(this.menuTabId);
+                this.groupNameOpen = true;
+                this.closeMenu();
+              })
+            Button('Later…')
+              .fontSize(12)
+              .fontColor(this.p().foreground)
+              .backgroundColor(this.p().secondary)
+              .height(34)
+              .width('100%')
+              .margin({ top: 4 })
+              .onClick(() => {
+                this.laterOpenFor = this.menuTabId;
+                this.closeMenu();
+              })
+            if (this.laterMap.has(this.menuTabId)) {
+              Button('Wake now')
+                .fontSize(12)
+                .fontColor(this.p().foreground)
+                .backgroundColor(this.p().secondary)
+                .height(34)
+                .width('100%')
+                .margin({ top: 4 })
+                .onClick(() => {
+                  this.setLater(this.menuTabId, null);
+                  this.closeMenu();
+                })
+            }
+            Button('Rename workspace…')
+              .fontSize(12)
+              .fontColor(this.p().foreground)
+              .backgroundColor(this.p().secondary)
+              .height(34)
+              .width('100%')
+              .margin({ top: 4 })
+              .onClick(() => {
+                const tab = this.menuTab();
+                if (tab !== null) {
+                  this.renameWs = tab.workspaceID;
+                  this.renameText = '';
+                  this.renameOpen = true;
+                }
+                this.closeMenu();
+              })
             Row({ space: 8 }) {
               Button(this.menuPane()!.sleeping ? 'Wake' : 'Sleep')
                 .fontSize(12)
@@ -665,6 +922,7 @@ export struct AgentsHomeView {
                 })
             }
             .width('100%')
+            .margin({ top: 4 })
             Row({ space: 8 }) {
               Button('Ask mode')
                 .fontSize(12)
@@ -686,6 +944,30 @@ export struct AgentsHomeView {
                 })
             }
             .width('100%')
+            if (this.prMergeable(this.menuPaneId) !== null) {
+              Button('Merge PR #' + String(this.prMergeable(this.menuPaneId)!.num('number') ?? 0))
+                .fontSize(12)
+                .fontColor(this.p().primaryForeground)
+                .backgroundColor(this.p().statusDone)
+                .height(34)
+                .width('100%')
+                .margin({ top: 4 })
+                .onClick(() => {
+                  const agents = this.agents();
+                  const target = this.prMergeable(this.menuPaneId);
+                  if (agents === null || target === null) {
+                    return;
+                  }
+                  const number = target.num('number') ?? 0;
+                  agents.mergePr(this.menuPaneId, number).then(() => {
+                    this.metaFetched = false;
+                    this.fetchMeta();
+                    this.closeMenu();
+                  }).catch((e: Error) => {
+                    this.closeMenu();
+                  });
+                })
+            }
             Button('Archive')
               .fontSize(12)
               .fontColor(this.p().destructive)
@@ -763,6 +1045,46 @@ export struct AgentsHomeView {
             }
             .width('100%')
           }
+          Row({ space: 6 }) {
+            Button('Worktree')
+              .fontSize(12)
+              .fontColor(this.launchWorktree ? this.p().primaryForeground : this.p().foreground)
+              .backgroundColor(this.launchWorktree ? this.p().primary : this.p().secondary)
+              .height(30)
+              .onClick(() => {
+                this.launchWorktree = !this.launchWorktree;
+              })
+            Button('Ask')
+              .fontSize(12)
+              .fontColor(this.launchPerm === 'ask' ? this.p().primaryForeground : this.p().foreground)
+              .backgroundColor(this.launchPerm === 'ask' ? this.p().primary : this.p().secondary)
+              .height(30)
+              .onClick(() => {
+                this.launchPerm = this.launchPerm === 'ask' ? '' : 'ask';
+              })
+            Button('Auto')
+              .fontSize(12)
+              .fontColor(this.launchPerm === 'bypass' ? this.p().primaryForeground : this.p().foreground)
+              .backgroundColor(this.launchPerm === 'bypass' ? this.p().primary : this.p().secondary)
+              .height(30)
+              .onClick(() => {
+                this.launchPerm = this.launchPerm === 'bypass' ? '' : 'bypass';
+              })
+            Column()
+              .layoutWeight(1)
+          }
+          .width('100%')
+          TextInput({ text: this.launchArgs, placeholder: 'Launch arguments (optional)' })
+            .width('100%')
+            .height(36)
+            .fontSize(13)
+            .fontColor(this.p().foreground)
+            .placeholderColor(this.p().mutedForeground)
+            .backgroundColor(this.p().composer)
+            .borderRadius(10)
+            .onChange((value: string) => {
+              this.launchArgs = value;
+            })
           TextArea({ text: this.launchPrompt, placeholder: 'First prompt (optional)' })
             .width('100%')
             .fontSize(13)
@@ -871,6 +1193,174 @@ export struct AgentsHomeView {
         }
         .alignItems(HorizontalAlign.Start)
         .width('82%')
+        .padding(16)
+        .backgroundColor(this.p().popover)
+        .borderRadius(18)
+        .border({ width: 0.5, color: this.p().border })
+        .shadow({ radius: 18, color: '#33000000', offsetY: 6 })
+      }
+
+      // A tab's group: a name shared with the computer and other clients.
+      if (this.groupNameOpen) {
+        Column({ space: 8 }) {
+          Text('Group')
+            .fontSize(15)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.p().foreground)
+          TextInput({ text: this.groupNameText, placeholder: 'Group name (empty removes it)' })
+            .width('100%')
+            .height(36)
+            .fontSize(13)
+            .fontColor(this.p().foreground)
+            .placeholderColor(this.p().mutedForeground)
+            .backgroundColor(this.p().composer)
+            .borderRadius(10)
+            .onChange((value: string) => {
+              this.groupNameText = value;
+            })
+          Row({ space: 8 }) {
+            Button('Save')
+              .fontSize(13)
+              .fontColor(this.p().primaryForeground)
+              .backgroundColor(this.p().primary)
+              .height(36)
+              .layoutWeight(1)
+              .onClick(() => {
+                this.saveGroup();
+              })
+            Button('Cancel')
+              .fontSize(13)
+              .fontColor(this.p().mutedForeground)
+              .backgroundColor(this.p().secondary)
+              .height(36)
+              .layoutWeight(1)
+              .onClick(() => {
+                this.groupNameOpen = false;
+              })
+          }
+          .width('100%')
+        }
+        .alignItems(HorizontalAlign.Start)
+        .width('78%')
+        .padding(16)
+        .backgroundColor(this.p().popover)
+        .borderRadius(18)
+        .border({ width: 0.5, color: this.p().border })
+        .shadow({ radius: 18, color: '#33000000', offsetY: 6 })
+      }
+
+      // Putting a chat off until later: the computer wakes it.
+      if (this.laterOpenFor.length > 0) {
+        Column({ space: 6 }) {
+          Text('Wake this chat')
+            .fontSize(15)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.p().foreground)
+            .margin({ bottom: 4 })
+          Row({ space: 6 }) {
+            Button('In 1h')
+              .fontSize(12)
+              .fontColor(this.p().foreground)
+              .backgroundColor(this.p().secondary)
+              .height(32)
+              .layoutWeight(1)
+              .onClick(() => {
+                this.setLater(this.laterOpenFor, Date.now() + 3600000);
+              })
+            Button('In 12h')
+              .fontSize(12)
+              .fontColor(this.p().foreground)
+              .backgroundColor(this.p().secondary)
+              .height(32)
+              .layoutWeight(1)
+              .onClick(() => {
+                this.setLater(this.laterOpenFor, Date.now() + 12 * 3600000);
+              })
+            Button('Tomorrow')
+              .fontSize(12)
+              .fontColor(this.p().foreground)
+              .backgroundColor(this.p().secondary)
+              .height(32)
+              .layoutWeight(1)
+              .onClick(() => {
+                const tomorrow = new Date();
+                tomorrow.setDate(tomorrow.getDate() + 1);
+                tomorrow.setHours(9, 0, 0, 0);
+                this.setLater(this.laterOpenFor, tomorrow.getTime());
+              })
+          }
+          .width('100%')
+          Button('Remove')
+            .fontSize(12)
+            .fontColor(this.p().destructive)
+            .backgroundColor(this.p().secondary)
+            .height(32)
+            .width('100%')
+            .onClick(() => {
+              this.setLater(this.laterOpenFor, null);
+            })
+          Button('Cancel')
+            .fontSize(12)
+            .fontColor(this.p().mutedForeground)
+            .backgroundColor(Color.Transparent)
+            .height(30)
+            .width('100%')
+            .onClick(() => {
+              this.laterOpenFor = '';
+            })
+        }
+        .alignItems(HorizontalAlign.Start)
+        .width('78%')
+        .padding(16)
+        .backgroundColor(this.p().popover)
+        .borderRadius(18)
+        .border({ width: 0.5, color: this.p().border })
+        .shadow({ radius: 18, color: '#33000000', offsetY: 6 })
+      }
+
+      // A workspace's name, for the whole computer.
+      if (this.renameOpen) {
+        Column({ space: 8 }) {
+          Text('Rename workspace')
+            .fontSize(15)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.p().foreground)
+          TextInput({ text: this.renameText, placeholder: 'New name' })
+            .width('100%')
+            .height(36)
+            .fontSize(13)
+            .fontColor(this.p().foreground)
+            .placeholderColor(this.p().mutedForeground)
+            .backgroundColor(this.p().composer)
+            .borderRadius(10)
+            .onChange((value: string) => {
+              this.renameText = value;
+            })
+          Row({ space: 8 }) {
+            Button('Rename')
+              .fontSize(13)
+              .fontColor(this.renameText.trim().length > 0 ? this.p().primaryForeground : this.p().mutedForeground)
+              .backgroundColor(this.renameText.trim().length > 0 ? this.p().primary : this.p().secondary)
+              .height(36)
+              .layoutWeight(1)
+              .enabled(this.renameText.trim().length > 0)
+              .onClick(() => {
+                this.saveRename();
+              })
+            Button('Cancel')
+              .fontSize(13)
+              .fontColor(this.p().mutedForeground)
+              .backgroundColor(this.p().secondary)
+              .height(36)
+              .layoutWeight(1)
+              .onClick(() => {
+                this.renameOpen = false;
+              })
+          }
+          .width('100%')
+        }
+        .alignItems(HorizontalAlign.Start)
+        .width('78%')
         .padding(16)
         .backgroundColor(this.p().popover)
         .borderRadius(18)

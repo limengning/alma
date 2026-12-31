@@ -1,6 +1,7 @@
 import { AppModel } from '../core/AppModel';
-import { AgentChatModel, HerdrChatItem, HerdrChatKind, HerdrChatTurn, HerdrPaneSettings, HerdrRewindInfo, HerdrRewindPoint, HerdrTodo } from '../core/herdr/HerdrModel';
+import { AgentChatModel, HerdrChatItem, HerdrChatKind, HerdrChatTool, HerdrChatTurn, HerdrPaneSettings, HerdrRewindInfo, HerdrRewindPoint, HerdrTodo } from '../core/herdr/HerdrModel';
 import { HerdrPane, HerdrStatus, HerdrStatusUtil } from '../core/herdr/HerdrModels';
+import { J } from '../core/Json';
 import { PendingPrompt, PromptOption } from '../core/herdr/Prompt';
 import { Palette, Theme } from './Theme';
 import { AgentDockView } from './AgentDockView';
@@ -10,6 +11,11 @@ class CommandRow {
   name: string = '';
   description: string = '';
   source: string = '';
+}
+
+class RowSpan {
+  text: string = '';
+  kind: string = 'plain';
 }
 
 @Component
@@ -36,6 +42,25 @@ export struct AgentPaneView {
   @State rewindBusy: boolean = false;
   @State commands: CommandRow[] = [];
   @State dockMode: string = 'chat';
+  @State sched: J | null = null;
+  @State schedOpen: boolean = false;
+  @State schedAt: number = 0;
+  @State schedNote: string = '';
+  @State schedBusy: boolean = false;
+  @State menuOpen: boolean = false;
+  @State resumeNote: string = '';
+  @State replies: string[] = [];
+  @State repliesKey: string = '';
+  @State recapText: string = '';
+  @State recapOpen: boolean = false;
+  @State goalText: string = '';
+  @State goalStatus: string = '';
+  @State subOpen: boolean = false;
+  @State subTitle: string = '';
+  @State subItems: HerdrChatItem[] = [];
+  @State subBusy: boolean = false;
+  @State subBefore: number = -1;
+  @State subTool: string = '';
   private scroller: Scroller = new Scroller();
   private followBottom: boolean = true;
   private lastAppendTick: number = -1;
@@ -55,6 +80,9 @@ export struct AgentPaneView {
     };
     this.app.addListener('agent-pane', this.listener);
     this.syncChat();
+    this.fetchSched();
+    this.fetchRecap();
+    this.fetchGoal();
     this.promptTimer = setInterval(() => {
       this.refreshPrompt();
     }, 4000);
@@ -253,6 +281,9 @@ export struct AgentPaneView {
     }
     if (this.findOpen) {
       this.runFind();
+    }
+    if (this.status() === HerdrStatus.Done || this.status() === HerdrStatus.Idle) {
+      this.fetchReplies();
     }
     this.syncRailMarks();
   }
@@ -743,6 +774,400 @@ export struct AgentPaneView {
     return this.p().mutedForeground;
   }
 
+  /** The pane's pending scheduled send, for the strip over the composer. */
+  private fetchSched(): void {
+    const agents = this.app.agents;
+    if (agents === null || this.schedBusy) {
+      return;
+    }
+    this.schedBusy = true;
+    agents.scheduledSend(this.paneId).then((send) => {
+      this.schedBusy = false;
+      this.sched = send !== null && send.isObj() ? send : null;
+    }).catch((e: Error) => {
+      this.schedBusy = false;
+    });
+  }
+
+  private schedTime(ms: number): string {
+    const d = new Date(ms);
+    const pad = (n: number): string => n < 10 ? '0' + String(n) : String(n);
+    return String(d.getMonth() + 1) + '/' + String(d.getDate()) + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+  }
+
+  private schedPreset(minutes: number): void {
+    this.schedAt = Date.now() + minutes * 60000;
+  }
+
+  private pickSchedTime(): void {
+    const selected = new Date(this.schedAt > 0 ? this.schedAt : Date.now() + 3600000);
+    DatePickerDialog.show({
+      start: new Date(),
+      end: new Date(Date.now() + 30 * 86400000),
+      selected: selected,
+      onDateAccept: (value: Date) => {
+        const picked = new Date(value.getFullYear(), value.getMonth(), value.getDate(),
+          selected.getHours(), selected.getMinutes());
+        TimePickerDialog.show({
+          selected: picked,
+          onAccept: (time: TimePickerResult) => {
+            let next = new Date(picked.getFullYear(), picked.getMonth(), picked.getDate(),
+              time.hour, time.minute);
+            if (next.getTime() < Date.now()) {
+              next = new Date(Date.now() + 60000);
+            }
+            this.schedAt = next.getTime();
+          }
+        });
+      }
+    });
+  }
+
+  /** Schedules the composer's draft to go in at `at`. */
+  private saveSched(): void {
+    const agents = this.app.agents;
+    const text = this.draft.trim();
+    if (agents === null || text.length === 0 || this.schedAt <= Date.now()) {
+      this.schedNote = text.length === 0 ? 'Write the message first.' : 'Pick a later time.';
+      return;
+    }
+    this.schedNote = '';
+    agents.setScheduledSend(this.paneId, text, this.schedAt).then(() => {
+      this.schedOpen = false;
+      this.draft = '';
+      this.fetchSched();
+    }).catch((e: Error) => {
+      this.schedNote = e.message;
+    });
+  }
+
+  private sendSchedNow(): void {
+    const agents = this.app.agents;
+    if (agents === null || this.sched === null || this.busy) {
+      return;
+    }
+    const text = this.sched!.str('text') ?? '';
+    if (text.length === 0) {
+      return;
+    }
+    this.busy = true;
+    const chat = this.chat();
+    const run = chat === null ? agents.setScheduledSend(this.paneId, '', Date.now()) : chat.send(text, () => {
+      this.tick = this.app.tick;
+    }).then((ok: boolean): void => {
+    });
+    Promise.all([agents.cancelScheduledSend(this.paneId), run]).then(() => {
+      this.busy = false;
+      this.fetchSched();
+      this.tick = this.app.tick;
+    }).catch((e: Error) => {
+      this.busy = false;
+    });
+  }
+
+  private cancelSched(): void {
+    const agents = this.app.agents;
+    if (agents === null) {
+      return;
+    }
+    agents.cancelScheduledSend(this.paneId).then(() => {
+      this.fetchSched();
+    }).catch((e: Error) => {
+    });
+  }
+
+  /** Schedules the pane's agent to wake at `at`, with a prompt when given. */
+  private saveResume(at: number): void {
+    const agents = this.app.agents;
+    if (agents === null || at <= Date.now()) {
+      return;
+    }
+    this.resumeNote = '';
+    agents.scheduleResume(this.paneId, at, null).then(() => {
+      this.menuOpen = false;
+    }).catch((e: Error) => {
+      this.resumeNote = e.message;
+    });
+  }
+
+  /** The goal the pane's agent keeps, for its chip. */
+  private fetchGoal(): void {
+    const agents = this.app.agents;
+    if (agents === null) {
+      return;
+    }
+    agents.ongoing(this.paneId).then((json) => {
+      const map = json === null ? null : json.get('ongoing');
+      const detail = map === null ? null : map.get(this.paneId);
+      if (detail === null || !detail.isObj()) {
+        this.goalText = '';
+        this.goalStatus = '';
+        return;
+      }
+      const goal = detail.get('goal');
+      const loop = detail.get('loop');
+      if (goal !== null && goal.isObj()) {
+        this.goalText = goal.str('objective') ?? '';
+        this.goalStatus = goal.str('status') ?? 'active';
+      } else if (loop !== null && loop.isObj()) {
+        this.goalText = 'Loop: ' + (loop.str('prompt') ?? '');
+        this.goalStatus = 'loop';
+      } else {
+        this.goalText = '';
+        this.goalStatus = '';
+      }
+    }).catch((e: Error) => {
+    });
+  }
+
+  /** The recap written for when the reader comes back. */
+  private fetchRecap(): void {
+    const agents = this.app.agents;
+    if (agents === null) {
+      return;
+    }
+    agents.recap(this.paneId).then((json) => {
+      if (json === null || !json.isObj()) {
+        return;
+      }
+      const recaps = json.get('recaps');
+      const list = recaps === null ? null : recaps.asArray();
+      if (list !== null && list.length > 0) {
+        this.recapText = list[list.length - 1].str('text') ?? '';
+      }
+    }).catch((e: Error) => {
+    });
+  }
+
+  /** The replies a finished turn suggests, one tap each over the composer. */
+  private fetchReplies(): void {
+    const chat = this.chat();
+    const agents = this.app.agents;
+    if (chat === null || agents === null) {
+      return;
+    }
+    let lastReply = '';
+    let lastAsk = '';
+    for (let i = chat.items.length - 1; i >= 0; i--) {
+      const item = chat.items[i];
+      if (lastReply.length === 0 && item.kind === HerdrChatKind.Assistant &&
+        item.text !== null && item.text.trim().length > 0) {
+        lastReply = item.text;
+        continue;
+      }
+      if (lastReply.length > 0 && item.kind === HerdrChatKind.User &&
+        item.text !== null && !item.queued) {
+        lastAsk = item.text;
+        break;
+      }
+    }
+    if (lastReply.length === 0) {
+      return;
+    }
+    const key = chat.rowKey(chat.items[chat.items.length - 1].id);
+    if (key === this.repliesKey) {
+      return;
+    }
+    this.repliesKey = key;
+    agents.suggestedReplies(lastReply, lastAsk).then((json) => {
+      if (json === null || !json.isObj()) {
+        return;
+      }
+      if ((json.bool('made') ?? false) !== true) {
+        this.replies = [];
+        return;
+      }
+      const list = json.arr('replies');
+      const out: string[] = [];
+      if (list !== null) {
+        for (const item of list) {
+          const text = item.asString() ?? '';
+          if (text.length > 0 && out.length < 3) {
+            out.push(text);
+          }
+        }
+      }
+      this.replies = out;
+    }).catch((e: Error) => {
+    });
+  }
+
+  private openSubagent(tool: HerdrChatTool): void {
+    const agents = this.app.agents;
+    if (agents === null || this.subBusy) {
+      return;
+    }
+    this.subOpen = true;
+    this.subTool = tool.id;
+    this.subTitle = tool.summary ?? tool.name;
+    this.subBusy = true;
+    agents.subagent(this.paneId, tool.id, -1, 60).then((json) => {
+      this.subBusy = false;
+      const rows: HerdrChatItem[] = [];
+      const page = json === null ? null : json.get('page');
+      const items = page === null ? null : page.arr('items');
+      if (items !== null) {
+        for (const item of items) {
+          const parsed = HerdrChatItem.parse(item);
+          if (parsed !== null) {
+            rows.push(parsed);
+          }
+        }
+      }
+      const start = page === null ? null : page.num('start');
+      this.subBefore = start === null ? -1 : Math.trunc(start);
+      this.subItems = rows;
+    }).catch((e: Error) => {
+      this.subBusy = false;
+    });
+  }
+
+  /** Earlier pages of the open subagent's transcript. */
+  private subEarlier(): void {
+    const agents = this.app.agents;
+    if (agents === null || this.subBusy || this.subBefore <= 0) {
+      return;
+    }
+    this.subBusy = true;
+    agents.subagent(this.paneId, this.subTool, this.subBefore, 60).then((json) => {
+      this.subBusy = false;
+      const rows: HerdrChatItem[] = [];
+      const page = json === null ? null : json.get('page');
+      const items = page === null ? null : page.arr('items');
+      if (items !== null) {
+        for (const item of items) {
+          const parsed = HerdrChatItem.parse(item);
+          if (parsed !== null) {
+            rows.push(parsed);
+          }
+        }
+      }
+      const start = page === null ? null : page.num('start');
+      this.subBefore = start === null ? -1 : Math.trunc(start);
+      if (rows.length > 0) {
+        this.subItems = rows.concat(this.subItems);
+      }
+    }).catch((e: Error) => {
+      this.subBusy = false;
+    });
+  }
+
+  /** The find bar's match, split into spans: the hits marked. */
+  private itemSpans(item: HerdrChatItem): RowSpan[] {
+    const out: RowSpan[] = [];
+    const text = this.itemText(item);
+    const q = this.findQuery.trim().toLowerCase();
+    if (q.length === 0) {
+      const all = new RowSpan();
+      all.text = text;
+      out.push(all);
+      return out;
+    }
+    const lower = text.toLowerCase();
+    let at = 0;
+    let hits = 0;
+    while (at < text.length && hits < 200) {
+      const found = lower.indexOf(q, at);
+      if (found < 0) {
+        break;
+      }
+      if (found > at) {
+        const plain = new RowSpan();
+        plain.text = text.substring(at, found);
+        out.push(plain);
+      }
+      const hit = new RowSpan();
+      hit.text = text.substring(found, found + q.length);
+      hit.kind = 'hit';
+      out.push(hit);
+      at = found + q.length;
+      hits++;
+    }
+    if (at < text.length) {
+      const rest = new RowSpan();
+      rest.text = text.substring(at);
+      out.push(rest);
+    }
+    return out;
+  }
+
+  /** A Bash call's command, for its monospace block. */
+  private toolCommand(tool: HerdrChatTool): string | null {
+    if (tool.name !== 'Bash' && tool.name !== 'bash') {
+      return null;
+    }
+    const input = tool.input;
+    if (input === null || !input.isObj()) {
+      return null;
+    }
+    const command = input.str('command');
+    return command !== null && command.length > 0 ? command : null;
+  }
+
+  /** An Edit or Write call's change as +/- lines, colored per line. */
+  private toolDiff(tool: HerdrChatTool): RowSpan[] | null {
+    const input = tool.input;
+    if (input === null || !input.isObj()) {
+      return null;
+    }
+    const out: RowSpan[] = [];
+    const push = (text: string, kind: string): void => {
+      const lines = text.split('\n');
+      const cap = Math.min(lines.length, 60);
+      for (let i = 0; i < cap; i++) {
+        const span = new RowSpan();
+        span.text = lines[i].length === 0 ? ' ' : lines[i];
+        span.kind = kind;
+        out.push(span);
+      }
+      if (lines.length > cap) {
+        const more = new RowSpan();
+        more.text = '… ' + String(lines.length - cap) + ' more lines';
+        more.kind = 'meta';
+        out.push(more);
+      }
+    };
+    const oldString = input.str('old_string');
+    const newString = input.str('new_string');
+    if (oldString !== null || newString !== null) {
+      if (oldString !== null) {
+        push(oldString, 'del');
+      }
+      if (newString !== null) {
+        push(newString, 'add');
+      }
+      return out.length > 0 ? out : null;
+    }
+    const content = input.str('content');
+    if (content !== null && content.length > 0) {
+      push(content, 'add');
+      return out;
+    }
+    return null;
+  }
+
+  private spanColor(kind: string): string {
+    const p = this.p();
+    if (kind === 'add') {
+      return p.statusDone;
+    }
+    if (kind === 'del') {
+      return p.destructive;
+    }
+    if (kind === 'meta' || kind === 'hit') {
+      return kind === 'hit' ? this.p().primary : p.mutedForeground;
+    }
+    return p.foreground;
+  }
+
+  private isSubagentTool(tool: HerdrChatTool | null): boolean {
+    if (tool === null) {
+      return false;
+    }
+    return tool.name === 'Task' || tool.name === 'Agent' || tool.name === 'agent' ||
+      tool.name === 'subagent';
+  }
+
   build() {
     Column() {
       Row() {
@@ -787,6 +1212,17 @@ export struct AgentPaneView {
         }
         .alignItems(HorizontalAlign.Start)
         .layoutWeight(1)
+        Button('···')
+          .fontSize(15)
+          .fontColor(this.p().foreground)
+          .backgroundColor(this.p().secondary)
+          .height(32)
+          .borderRadius(16)
+          .padding({ left: 10, right: 10 })
+          .onClick(() => {
+            this.menuOpen = true;
+            this.resumeNote = '';
+          })
         Button(this.findOpen ? '×' : 'Find')
           .fontSize(13)
           .fontColor(this.p().foreground)
@@ -840,6 +1276,16 @@ export struct AgentPaneView {
             .onClick(() => {
               this.dockMode = 'files';
             })
+          Button('Git')
+            .fontSize(12)
+            .fontColor(this.dockMode === 'changes' ? this.p().primaryForeground : this.p().foreground)
+            .backgroundColor(this.dockMode === 'changes' ? this.p().primary : this.p().secondary)
+            .height(28)
+            .borderRadius(14)
+            .padding({ left: 12, right: 12 })
+            .onClick(() => {
+              this.dockMode = 'changes';
+            })
           Button('Screen')
             .fontSize(12)
             .fontColor(this.dockMode === 'terminal' ? this.p().primaryForeground : this.p().foreground)
@@ -857,11 +1303,32 @@ export struct AgentPaneView {
         .padding({ left: 16, right: 16, bottom: 8 })
 
       if (this.dockMode !== 'chat') {
-        AgentDockView({ paneId: this.paneId, mode: this.dockMode === 'terminal' ? 'terminal' : 'files' })
+        AgentDockView({ paneId: this.paneId, mode: this.dockMode === 'terminal' ? 'terminal' : this.dockMode === 'changes' ? 'changes' : 'files' })
           .width('100%')
           .layoutWeight(1)
       } else {
         Column() {
+        if (this.goalText.length > 0) {
+          Row() {
+            Text('Goal')
+              .fontSize(11)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.p().statusWaiting)
+            Text(this.goalStatus)
+              .fontSize(11)
+              .fontColor(this.p().mutedForeground)
+              .margin({ left: 6 })
+            Text(this.goalText)
+              .fontSize(12)
+              .fontColor(this.p().foreground)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .margin({ left: 8 })
+              .layoutWeight(1)
+          }
+          .width('100%')
+          .padding({ left: 16, right: 16, bottom: 6 })
+        }
         if (this.findOpen) {
         Row({ space: 8 }) {
           TextInput({ text: this.findQuery, placeholder: 'Find in conversation' })
@@ -938,6 +1405,40 @@ export struct AgentPaneView {
             .padding(16)
         } else {
           List({ space: 0, scroller: this.scroller }) {
+            if (this.recapText.length > 0) {
+              ListItem() {
+                Column() {
+                  Row() {
+                    Text('Recap')
+                      .fontSize(12)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.p().statusDone)
+                      .layoutWeight(1)
+                    Text(this.recapOpen ? 'Hide' : 'Show')
+                      .fontSize(12)
+                      .fontColor(this.p().primary)
+                      .onClick(() => {
+                        this.recapOpen = !this.recapOpen;
+                      })
+                  }
+                  .width('100%')
+                  if (this.recapOpen) {
+                    Text(this.recapText)
+                      .fontSize(12)
+                      .lineHeight(17)
+                      .fontColor(this.p().foreground)
+                      .width('100%')
+                      .margin({ top: 6 })
+                  }
+                }
+                .width('94%')
+                .padding(11)
+                .backgroundColor(this.p().cardSoft)
+                .borderRadius(14)
+                .alignItems(HorizontalAlign.Start)
+                .margin({ top: 6, bottom: 6 })
+              }
+            }
             if (this.hasChat() && this.chat()!.hasOlder()) {
               ListItem() {
                 Row() {
@@ -1005,10 +1506,48 @@ export struct AgentPaneView {
               ListItem() {
                 Column() {
                   Column() {
-                    Text(this.itemText(item))
-                      .fontSize(14)
-                      .fontColor(this.textColor(item.kind))
-                      .width('100%')
+                    if (this.findOpen && this.findQuery.trim().length > 0) {
+                      Text() {
+                        ForEach(this.itemSpans(item), (span: RowSpan) => {
+                          Span(span.text)
+                            .fontColor(this.spanColor(span.kind))
+                            .backgroundColor(span.kind === 'hit' ? this.p().selection : Color.Transparent)
+                        }, (span: RowSpan) => span.kind + ':' + span.text)
+                      }
+                        .fontSize(14)
+                        .fontColor(this.textColor(item.kind))
+                        .width('100%')
+                    } else {
+                      Text(this.itemText(item))
+                        .fontSize(14)
+                        .fontColor(this.textColor(item.kind))
+                        .width('100%')
+                    }
+                    if (item.tool !== null && this.toolCommand(item.tool) !== null) {
+                      Text(this.toolCommand(item.tool) ?? '')
+                        .fontSize(11)
+                        .fontColor(this.p().foreground2)
+                        .width('100%')
+                        .maxLines(8)
+                        .margin({ top: 6 })
+                        .padding(7)
+                        .backgroundColor(this.p().codeBlock)
+                        .borderRadius(8)
+                    }
+                    if (item.tool !== null && this.toolDiff(item.tool) !== null) {
+                      Text() {
+                        ForEach(this.toolDiff(item.tool) ?? [], (span: RowSpan) => {
+                          Span(span.text + '\n')
+                            .fontColor(this.spanColor(span.kind))
+                        }, (span: RowSpan) => span.kind + ':' + span.text)
+                      }
+                        .fontSize(11)
+                        .width('100%')
+                        .margin({ top: 6 })
+                        .padding(7)
+                        .backgroundColor(this.p().codeBlock)
+                        .borderRadius(8)
+                    }
                     if (item.tool !== null) {
                       Row() {
                         Text(item.tool.name + (item.tool.done ? '' : ' · running'))
@@ -1039,6 +1578,15 @@ export struct AgentPaneView {
                               .width('100%')
                               .maxLines(12)
                               .margin({ top: 5 })
+                          }
+                          if (this.isSubagentTool(item.tool)) {
+                            Text(this.subBusy && this.subTool === item.tool.id ? 'Reading…' : 'View subagent')
+                              .fontSize(12)
+                              .fontColor(this.p().primary)
+                              .margin({ top: 6 })
+                              .onClick(() => {
+                                this.openSubagent(item.tool as HerdrChatTool);
+                              })
                           }
                         }
                         .alignItems(HorizontalAlign.Start)
@@ -1194,6 +1742,267 @@ export struct AgentPaneView {
             .border({ width: 0.5, color: this.p().border })
             .shadow({ radius: 18, color: '#33000000', offsetY: 6 })
           }
+
+          // The pane's menu: its schedule and its agent's wake-up.
+          if (this.menuOpen) {
+            Column({ space: 4 }) {
+              Text('This chat')
+                .fontSize(15)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.p().foreground)
+                .margin({ bottom: 6 })
+              Button('Schedule send…')
+                .fontSize(12)
+                .fontColor(this.p().foreground)
+                .backgroundColor(this.p().secondary)
+                .height(34)
+                .width('100%')
+                .onClick(() => {
+                  this.menuOpen = false;
+                  this.schedOpen = true;
+                  this.schedAt = 0;
+                  this.schedNote = '';
+                })
+              Text('Wake the agent')
+                .fontSize(11)
+                .fontColor(this.p().mutedForeground)
+                .margin({ top: 6 })
+              Row({ space: 6 }) {
+                Button('In 1h')
+                  .fontSize(12)
+                  .fontColor(this.p().foreground)
+                  .backgroundColor(this.p().secondary)
+                  .height(32)
+                  .layoutWeight(1)
+                  .onClick(() => {
+                    this.saveResume(Date.now() + 3600000);
+                  })
+                Button('In 12h')
+                  .fontSize(12)
+                  .fontColor(this.p().foreground)
+                  .backgroundColor(this.p().secondary)
+                  .height(32)
+                  .layoutWeight(1)
+                  .onClick(() => {
+                    this.saveResume(Date.now() + 12 * 3600000);
+                  })
+                Button('Tomorrow')
+                  .fontSize(12)
+                  .fontColor(this.p().foreground)
+                  .backgroundColor(this.p().secondary)
+                  .height(32)
+                  .layoutWeight(1)
+                  .onClick(() => {
+                    const tomorrow = new Date();
+                    tomorrow.setDate(tomorrow.getDate() + 1);
+                    tomorrow.setHours(9, 0, 0, 0);
+                    this.saveResume(tomorrow.getTime());
+                  })
+              }
+              .width('100%')
+              Button('Cancel the wake-up')
+                .fontSize(12)
+                .fontColor(this.p().foreground)
+                .backgroundColor(this.p().secondary)
+                .height(34)
+                .width('100%')
+                .onClick(() => {
+                  const agents = this.app.agents;
+                  if (agents === null) {
+                    return;
+                  }
+                  agents.cancelResume(this.paneId).then(() => {
+                    this.menuOpen = false;
+                  }).catch((e: Error) => {
+                    this.resumeNote = e.message;
+                  });
+                })
+              if (this.resumeNote.length > 0) {
+                Text(this.resumeNote)
+                  .fontSize(12)
+                  .fontColor(this.p().destructive)
+                  .width('100%')
+              }
+              Button('Cancel')
+                .fontSize(12)
+                .fontColor(this.p().mutedForeground)
+                .backgroundColor(Color.Transparent)
+                .height(30)
+                .width('100%')
+                .onClick(() => {
+                  this.menuOpen = false;
+                })
+            }
+            .alignItems(HorizontalAlign.Start)
+            .width('78%')
+            .padding(16)
+            .backgroundColor(this.p().popover)
+            .borderRadius(18)
+            .border({ width: 0.5, color: this.p().border })
+            .shadow({ radius: 18, color: '#33000000', offsetY: 6 })
+          }
+
+          // Scheduling the composer's draft to go in later.
+          if (this.schedOpen) {
+            Column({ space: 8 }) {
+              Text('Schedule send')
+                .fontSize(15)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.p().foreground)
+              Text(this.draft.trim().length > 0 ? this.draft.trim() : 'Write the message first, then schedule it.')
+                .fontSize(12)
+                .fontColor(this.p().mutedForeground)
+                .maxLines(3)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .width('100%')
+              Row({ space: 6 }) {
+                Button('In 1h')
+                  .fontSize(12)
+                  .fontColor(this.p().foreground)
+                  .backgroundColor(this.p().secondary)
+                  .height(32)
+                  .layoutWeight(1)
+                  .onClick(() => {
+                    this.schedPreset(60);
+                  })
+                Button('In 3h')
+                  .fontSize(12)
+                  .fontColor(this.p().foreground)
+                  .backgroundColor(this.p().secondary)
+                  .height(32)
+                  .layoutWeight(1)
+                  .onClick(() => {
+                    this.schedPreset(180);
+                  })
+                Button('Pick…')
+                  .fontSize(12)
+                  .fontColor(this.p().foreground)
+                  .backgroundColor(this.p().secondary)
+                  .height(32)
+                  .layoutWeight(1)
+                  .onClick(() => {
+                    this.pickSchedTime();
+                  })
+              }
+              .width('100%')
+              Text(this.schedAt > 0 ? 'Goes in ' + this.schedTime(this.schedAt) : 'No time picked yet.')
+                .fontSize(12)
+                .fontColor(this.p().foreground2)
+                .width('100%')
+              if (this.schedNote.length > 0) {
+                Text(this.schedNote)
+                  .fontSize(12)
+                  .fontColor(this.p().destructive)
+                  .width('100%')
+              }
+              Row({ space: 8 }) {
+                Button('Schedule')
+                  .fontSize(13)
+                  .fontColor(this.draft.trim().length > 0 && this.schedAt > Date.now() ?
+                    this.p().primaryForeground : this.p().mutedForeground)
+                  .backgroundColor(this.draft.trim().length > 0 && this.schedAt > Date.now() ?
+                    this.p().primary : this.p().secondary)
+                  .height(36)
+                  .layoutWeight(1)
+                  .enabled(this.draft.trim().length > 0 && this.schedAt > Date.now())
+                  .onClick(() => {
+                    this.saveSched();
+                  })
+                Button('Cancel')
+                  .fontSize(13)
+                  .fontColor(this.p().mutedForeground)
+                  .backgroundColor(this.p().secondary)
+                  .height(36)
+                  .layoutWeight(1)
+                  .onClick(() => {
+                    this.schedOpen = false;
+                  })
+              }
+              .width('100%')
+            }
+            .alignItems(HorizontalAlign.Start)
+            .width('82%')
+            .padding(16)
+            .backgroundColor(this.p().popover)
+            .borderRadius(18)
+            .border({ width: 0.5, color: this.p().border })
+            .shadow({ radius: 18, color: '#33000000', offsetY: 6 })
+          }
+
+          // A subagent's transcript (an Agent/Task tool call).
+          if (this.subOpen) {
+            Column({ space: 8 }) {
+              Row() {
+                Text('Subagent')
+                  .fontSize(15)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.p().foreground)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .layoutWeight(1)
+                Text('×')
+                  .fontSize(14)
+                  .fontColor(this.p().mutedForeground)
+                  .padding(6)
+                  .onClick(() => {
+                    this.subOpen = false;
+                    this.subItems = [];
+                  })
+              }
+              .width('100%')
+              .alignItems(VerticalAlign.Center)
+              Text(this.subTitle)
+                .fontSize(12)
+                .fontColor(this.p().mutedForeground)
+                .maxLines(2)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .width('100%')
+              Scroll() {
+                Column() {
+                  if (this.subBusy && this.subItems.length === 0) {
+                    Text('Reading the subagent…')
+                      .fontSize(12)
+                      .fontColor(this.p().mutedForeground)
+                      .width('100%')
+                      .padding(12)
+                  }
+                  ForEach(this.subItems, (item: HerdrChatItem) => {
+                    Column() {
+                      Text(this.itemText(item))
+                        .fontSize(12)
+                        .fontColor(this.textColor(item.kind))
+                    }
+                    .width('100%')
+                    .alignItems(this.rowAlignment(item.kind))
+                    .padding({ top: 3, bottom: 3 })
+                  }, (item: HerdrChatItem) => item.id + ':' + this.itemText(item).length)
+                  if (this.subBefore > 0) {
+                    Button('Earlier…')
+                      .fontSize(12)
+                      .fontColor(this.p().primary)
+                      .backgroundColor(this.p().secondary)
+                      .height(30)
+                      .borderRadius(15)
+                      .margin({ top: 6 })
+                      .onClick(() => {
+                        this.subEarlier();
+                      })
+                  }
+                }
+                .width('100%')
+              }
+              .layoutWeight(1)
+              .scrollBar(BarState.Auto)
+            }
+            .alignItems(HorizontalAlign.Start)
+            .width('88%')
+            .height('62%')
+            .padding(16)
+            .backgroundColor(this.p().popover)
+            .borderRadius(18)
+            .border({ width: 0.5, color: this.p().border })
+            .shadow({ radius: 18, color: '#33000000', offsetY: 6 })
+          }
         }
       }
       .width('100%')
@@ -1265,6 +2074,76 @@ export struct AgentPaneView {
         .width('100%')
         .padding({ left: 16, right: 16, top: 8, bottom: 4 })
         .border({ width: { top: 0.5 }, color: this.p().border })
+      }
+
+      if (this.sched !== null) {
+        Row() {
+          Text('⏰ ' + this.schedTime(this.sched!.num('at') ?? 0) + ' · ' +
+            (this.sched!.str('text') ?? ''))
+            .fontSize(11)
+            .fontColor(this.p().foreground2)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .layoutWeight(1)
+          Text('Send now')
+            .fontSize(11)
+            .fontColor(this.p().primary)
+            .margin({ left: 8 })
+            .onClick(() => {
+              this.sendSchedNow();
+            })
+          Text('Cancel')
+            .fontSize(11)
+            .fontColor(this.p().destructive)
+            .margin({ left: 8 })
+            .onClick(() => {
+              this.cancelSched();
+            })
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
+        .padding({ left: 16, right: 16, top: 6, bottom: 2 })
+      }
+
+      if (this.replies.length > 0 && !this.needsInput()) {
+        Row({ space: 6 }) {
+          ForEach(this.replies, (reply: string) => {
+            Button(reply)
+              .fontSize(12)
+              .fontColor(this.p().foreground)
+              .backgroundColor(this.p().secondary)
+              .height(30)
+              .borderRadius(15)
+              .padding({ left: 12, right: 12 })
+              .onClick(() => {
+                const chat = this.chat();
+                if (chat === null || this.busy) {
+                  return;
+                }
+                this.busy = true;
+                chat.send(reply, () => {
+                  this.tick = this.app.tick;
+                }).then((ok: boolean) => {
+                  this.busy = false;
+                  if (ok) {
+                    this.replies = [];
+                    this.followBottom = true;
+                    setTimeout(() => {
+                      try {
+                        this.scroller.scrollEdge(Edge.Bottom);
+                      } catch (e) {
+                      }
+                    }, 80);
+                  }
+                  this.tick = this.app.tick;
+                }).catch((e: Error) => {
+                  this.busy = false;
+                });
+              })
+          }, (reply: string) => reply)
+        }
+        .width('100%')
+        .padding({ left: 16, right: 16, bottom: 4 })
       }
 
       if (this.commandMatches().length > 0) {
