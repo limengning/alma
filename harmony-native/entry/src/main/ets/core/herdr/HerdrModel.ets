@@ -635,6 +635,26 @@ export class HerdrModel {
     return this.restGet(path);
   }
 
+  /** Asks the computer's tool model for one summary per step group
+   *  (`/api/herdr/step-summaries`); without a tool model: empty. */
+  async stepSummaries(paneID: string, sessionId: string, groups: J[]): Promise<J | null> {
+    const body = new Map<string, J>();
+    body.set('pane_id', J.vStr(paneID));
+    body.set('session_id', J.vStr(sessionId));
+    body.set('generate', J.vBool(true));
+    body.set('groups', J.vArr(groups));
+    const response = await this.backend.post('/api/herdr/step-summaries', J.vObj(body));
+    const json = response.json();
+    if (json === null) {
+      return null;
+    }
+    const error = json.get('error');
+    if (error !== null && error.isObj()) {
+      return null;
+    }
+    return json;
+  }
+
   private wait(ms: number): Promise<void> {
     return new Promise<void>((resolve) => {
       setTimeout(resolve, ms);

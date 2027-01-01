@@ -19,6 +19,15 @@ class RowSpan {
   kind: string = 'plain';
 }
 
+/** One rendered row of the pane's chat: a single transcript item, or a
+ *  run of tool calls and thinking folded into one step. */
+class PaneRow {
+  isGroup: boolean = false;
+  item: HerdrChatItem | null = null;
+  items: HerdrChatItem[] = [];
+  key: string = '';
+}
+
 @Component
 export struct AgentPaneView {
   @Prop paneId: string = '';
@@ -61,6 +70,11 @@ export struct AgentPaneView {
   @State subItems: HerdrChatItem[] = [];
   @State subBusy: boolean = false;
   @State subBefore: number = -1;
+  @State chatRows: PaneRow[] = [];
+  @State expandedSteps: string[] = [];
+  @State summaries: Map<string, string> = new Map<string, string>();
+  private summariesTick: number = -1;
+  private summariesBusy: boolean = false;
   @State subTool: string = '';
   private scroller: Scroller = new Scroller();
   private followBottom: boolean = true;
@@ -286,6 +300,8 @@ export struct AgentPaneView {
     if (this.status() === HerdrStatus.Done || this.status() === HerdrStatus.Idle) {
       this.fetchReplies();
     }
+    this.rebuildChatRows();
+    this.fetchSummaries();
     this.syncRailMarks();
   }
 
@@ -783,6 +799,172 @@ export struct AgentPaneView {
     return kind === HerdrChatKind.Thinking ? this.p().mutedForeground : this.p().foreground;
   }
 
+  /** Folds runs of tool calls and thinking between two messages into one
+   *  step row, the way Android's AgentChatGroup does. */
+  private rebuildChatRows(): void {
+    const chat = this.chat();
+    if (chat === null) {
+      if (this.chatRows.length > 0) {
+        this.chatRows = [];
+      }
+      return;
+    }
+    const rows: PaneRow[] = [];
+    let group: PaneRow | null = null;
+    for (const item of chat.items) {
+      const folds = item.kind === HerdrChatKind.Thinking || item.kind === HerdrChatKind.Tool;
+      if (folds) {
+        if (group === null) {
+          group = new PaneRow();
+          group.isGroup = true;
+          group.key = 'g:' + item.id;
+        }
+        group.items.push(item);
+        continue;
+      }
+      group = null;
+      const row = new PaneRow();
+      row.item = item;
+      row.key = this.rowKey(item);
+      rows.push(row);
+    }
+    if (group !== null) {
+      rows.push(group);
+    }
+    this.chatRows = rows;
+  }
+
+  private groupSummary(items: HerdrChatItem[]): string {
+    if (items.length === 0) {
+      return '';
+    }
+    const key = items[0].id;
+    const known = this.summaries.get(key);
+    if (known !== undefined && known.length > 0) {
+      return known;
+    }
+    const names: string[] = [];
+    for (const item of items) {
+      if (item.tool !== null && names.length < 3) {
+        names.push(item.tool.name);
+      }
+    }
+    let label = String(items.length) + ' step' + (items.length === 1 ? '' : 's');
+    if (names.length > 0) {
+      label += ' · ' + names.join(', ');
+    }
+    return label;
+  }
+
+  private toggleStep(key: string): void {
+    if (this.expandedSteps.indexOf(key) >= 0) {
+      this.expandedSteps = this.expandedSteps.filter((k: string): boolean => k !== key);
+    } else {
+      this.expandedSteps = this.expandedSteps.concat([key]);
+    }
+  }
+
+  /** Asks the computer's tool model for summaries of the steps that lack
+   *  one, a page at a time. */
+  private fetchSummaries(): void {
+    const chat = this.chat();
+    const agents = this.app.agents;
+    if (chat === null || agents === null || this.summariesBusy) {
+      return;
+    }
+    if (chat.phase !== 'ready' || chat.session === null || chat.items.length === 0) {
+      return;
+    }
+    if (this.summariesTick === chat.appendTick) {
+      return;
+    }
+    const groups: J[] = [];
+    let run: HerdrChatItem[] = [];
+    const flush = (): void => {
+      if (run.length === 0) {
+        return;
+      }
+      if (this.summaries.has(run[0].id)) {
+        run = [];
+        return;
+      }
+      const tools: J[] = [];
+      for (const item of run) {
+        if (item.tool !== null) {
+          const entry = new Map<string, J>();
+          entry.set('id', J.vStr(item.tool.id));
+          entry.set('name', J.vStr(item.tool.name));
+          if (item.tool.summary !== null) {
+            entry.set('summary', J.vStr(item.tool.summary));
+          }
+          const arg = this.toolPrimaryArg(item.tool);
+          if (arg !== null) {
+            entry.set('arg', J.vStr(arg));
+          }
+          entry.set('is_error', J.vBool(item.tool.isError));
+          tools.push(J.vObj(entry));
+        }
+      }
+      const group = new Map<string, J>();
+      group.set('segment_key', J.vStr(run[0].id));
+      group.set('first_item_id', J.vStr(run[0].id));
+      group.set('tools', J.vArr(tools));
+      groups.push(J.vObj(group));
+      run = [];
+    };
+    for (const item of chat.items) {
+      if (item.kind === HerdrChatKind.Thinking || item.kind === HerdrChatKind.Tool) {
+        run.push(item);
+      } else {
+        flush();
+      }
+    }
+    flush();
+    if (groups.length === 0) {
+      this.summariesTick = chat.appendTick;
+      return;
+    }
+    this.summariesBusy = true;
+    const capped = groups.slice(0, 20);
+    agents.stepSummaries(this.paneId, chat.session as string, capped).then((json) => {
+      this.summariesBusy = false;
+      this.summariesTick = chat.appendTick;
+      const map = json === null ? null : json.get('summaries');
+      const fields = map === null ? null : map.asObject();
+      if (fields !== null && fields.size > 0) {
+        const next = new Map<string, string>(this.summaries);
+        fields.forEach((value: J, key: string) => {
+          const text = value.asString();
+          if (text !== null && text.length > 0) {
+            next.set(key, text);
+          }
+        });
+        this.summaries = next;
+        this.tick = this.app.tick;
+      }
+    }).catch((e: Error) => {
+      this.summariesBusy = false;
+    });
+  }
+
+  /** The tool's primary argument, for the summary request. */
+  private toolPrimaryArg(tool: HerdrChatTool): string | null {
+    const input = tool.input;
+    if (input === null || !input.isObj()) {
+      return null;
+    }
+    const keys: string[] = tool.name === 'Bash' ? ['command'] :
+      tool.name === 'WebFetch' ? ['url'] : tool.name === 'WebSearch' ? ['query'] :
+      tool.name === 'Grep' || tool.name === 'Glob' ? ['pattern'] : ['file_path'];
+    for (const key of keys) {
+      const value = input.str(key);
+      if (value !== null && value.length > 0) {
+        return value.length > 120 ? value.substring(0, 120) + '…' : value;
+      }
+    }
+    return null;
+  }
+
   private hasChat(): boolean {
     return this.chat() !== null;
   }
@@ -1194,6 +1376,174 @@ export struct AgentPaneView {
       tool.name === 'subagent';
   }
 
+  /** The tool's call fields as labeled rows, for the per-tool views:
+   *  Read's file, Grep's pattern, WebFetch's url, TodoWrite's list. */
+  private toolFields(tool: HerdrChatTool): string[] {
+    const input = tool.input;
+    if (input === null || !input.isObj()) {
+      return [];
+    }
+    const rows: string[] = [];
+    const add = (label: string, key: string): void => {
+      const value = input.str(key);
+      if (value !== null && value.length > 0) {
+        const capped = value.length > 200 ? value.substring(0, 200) + '…' : value;
+        rows.push(label + ' ' + capped);
+      }
+    };
+    if (tool.name === 'Read' || tool.name === 'NotebookEdit') {
+      add('File', 'file_path');
+      add('Notebook', 'notebook_path');
+      add('Range', 'offset');
+    } else if (tool.name === 'Grep') {
+      add('Pattern', 'pattern');
+      add('Path', 'path');
+    } else if (tool.name === 'Glob') {
+      add('Pattern', 'pattern');
+      add('Path', 'path');
+    } else if (tool.name === 'WebFetch') {
+      add('URL', 'url');
+      add('Ask', 'prompt');
+    } else if (tool.name === 'WebSearch') {
+      add('Query', 'query');
+    } else if (tool.name === 'Skill') {
+      add('Skill', 'skill');
+    } else if (tool.name === 'TodoWrite') {
+      const todos = input.get('todos');
+      const list = todos === null ? null : todos.asArray();
+      if (list !== null) {
+        for (const todo of list) {
+          const content = todo.str('content') ?? '';
+          const status = todo.str('status') ?? 'pending';
+          if (content.length > 0) {
+            rows.push((status === 'completed' ? '✓ ' : status === 'in_progress' ? '▸ ' : '○ ') + content);
+          }
+        }
+      }
+    }
+    return rows;
+  }
+
+@Builder
+  ItemBubble(item: HerdrChatItem) {
+        Column() {
+          if (this.findOpen && this.findQuery.trim().length > 0) {
+            Text() {
+              ForEach(this.itemSpans(item), (span: RowSpan) => {
+                Span(span.text)
+                  .fontColor(this.spanColor(span.kind))
+                  .backgroundColor(span.kind === 'hit' ? this.p().selection : Color.Transparent)
+              }, (span: RowSpan) => span.kind + ':' + span.text)
+            }
+              .fontSize(14)
+              .fontColor(this.textColor(item.kind))
+              .width('100%')
+          } else {
+            Text(this.itemText(item))
+              .fontSize(14)
+              .fontColor(this.textColor(item.kind))
+              .width('100%')
+          }
+          if (item.tool !== null && this.toolCommand(item.tool) !== null) {
+            Text(this.toolCommand(item.tool) ?? '')
+              .fontSize(11)
+              .fontColor(this.p().foreground2)
+              .width('100%')
+              .maxLines(8)
+              .margin({ top: 6 })
+              .padding(7)
+              .backgroundColor(this.p().codeBlock)
+              .borderRadius(8)
+          }
+          if (item.tool !== null && this.toolFields(item.tool).length > 0) {
+            Column() {
+              ForEach(this.toolFields(item.tool), (field: string) => {
+                Text(field)
+                  .fontSize(11)
+                  .fontColor(this.p().foreground2)
+                  .width('100%')
+                  .padding({ top: 1, bottom: 1 })
+              }, (field: string) => field)
+            }
+            .width('100%')
+            .margin({ top: 6 })
+            .padding(7)
+            .backgroundColor(this.p().codeBlock)
+            .borderRadius(8)
+          }
+          if (item.tool !== null && this.toolDiff(item.tool) !== null) {
+            Text() {
+              ForEach(this.toolDiff(item.tool) ?? [], (span: RowSpan) => {
+                Span(span.text + '\n')
+                  .fontColor(this.spanColor(span.kind))
+              }, (span: RowSpan) => span.kind + ':' + span.text)
+            }
+              .fontSize(11)
+              .width('100%')
+              .margin({ top: 6 })
+              .padding(7)
+              .backgroundColor(this.p().codeBlock)
+              .borderRadius(8)
+          }
+          if (item.tool !== null) {
+            Row() {
+              Text(item.tool.name + (item.tool.done ? '' : ' · running'))
+                .fontSize(12)
+                .fontColor(item.tool.isError ? this.p().destructive : this.p().mutedForeground)
+                .layoutWeight(1)
+              Text(this.expandedTool === item.id ? 'Hide' : 'Details')
+                .fontSize(12)
+                .fontColor(this.p().primary)
+                .onClick(() => {
+                  this.expandedTool = this.expandedTool === item.id ? '' : item.id;
+                })
+            }
+            .width('100%')
+            .margin({ top: 5 })
+            if (this.expandedTool === item.id) {
+              Column() {
+                if (item.tool.summary !== null && item.tool.summary.length > 0) {
+                  Text(item.tool.summary)
+                    .fontSize(12)
+                    .fontColor(this.p().foreground2)
+                    .width('100%')
+                }
+                if (item.tool.result !== null && item.tool.result.length > 0) {
+                  Text(item.tool.result)
+                    .fontSize(12)
+                    .fontColor(this.p().foreground2)
+                    .width('100%')
+                    .maxLines(12)
+                    .margin({ top: 5 })
+                }
+                if (this.isSubagentTool(item.tool)) {
+                  Text(this.subBusy && this.subTool === item.tool.id ? 'Reading…' : 'View subagent')
+                    .fontSize(12)
+                    .fontColor(this.p().primary)
+                    .margin({ top: 6 })
+                    .onClick(() => {
+                      this.openSubagent(item.tool as HerdrChatTool);
+                    })
+                }
+              }
+              .alignItems(HorizontalAlign.Start)
+              .width('100%')
+              .margin({ top: 5 })
+            }
+          }
+        }
+        .width(this.maxWidth(item.kind))
+        .padding(11)
+        .backgroundColor(this.bubble(item.kind))
+        .borderRadius(16)
+        .gesture(LongPressGesture({ duration: 450 })
+          .onAction(() => {
+            if (item.kind === HerdrChatKind.User && !item.queued) {
+              this.openTakeBack(item.id);
+            }
+          }))
+  }
+
   build() {
     Column() {
       Row() {
@@ -1528,116 +1878,48 @@ export struct AgentPaneView {
                 .margin({ top: 6, bottom: 6 })
               }
             }
-            ForEach(this.chat() === null ? [] : this.chat()!.items, (item: HerdrChatItem) => {
+
+            ForEach(this.chatRows, (row: PaneRow) => {
               ListItem() {
-                Column() {
+                if (row.isGroup) {
                   Column() {
-                    if (this.findOpen && this.findQuery.trim().length > 0) {
-                      Text() {
-                        ForEach(this.itemSpans(item), (span: RowSpan) => {
-                          Span(span.text)
-                            .fontColor(this.spanColor(span.kind))
-                            .backgroundColor(span.kind === 'hit' ? this.p().selection : Color.Transparent)
-                        }, (span: RowSpan) => span.kind + ':' + span.text)
-                      }
-                        .fontSize(14)
-                        .fontColor(this.textColor(item.kind))
-                        .width('100%')
-                    } else {
-                      Text(this.itemText(item))
-                        .fontSize(14)
-                        .fontColor(this.textColor(item.kind))
-                        .width('100%')
+                    Row() {
+                      Text(this.groupSummary(row.items))
+                        .fontSize(12)
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(this.p().mutedForeground)
+                        .layoutWeight(1)
+                      Text(this.expandedSteps.indexOf(row.key) >= 0 ? 'Hide' : 'Show')
+                        .fontSize(12)
+                        .fontColor(this.p().primary)
+                        .onClick(() => {
+                          this.toggleStep(row.key);
+                        })
                     }
-                    if (item.tool !== null && this.toolCommand(item.tool) !== null) {
-                      Text(this.toolCommand(item.tool) ?? '')
-                        .fontSize(11)
-                        .fontColor(this.p().foreground2)
-                        .width('100%')
-                        .maxLines(8)
-                        .margin({ top: 6 })
-                        .padding(7)
-                        .backgroundColor(this.p().codeBlock)
-                        .borderRadius(8)
-                    }
-                    if (item.tool !== null && this.toolDiff(item.tool) !== null) {
-                      Text() {
-                        ForEach(this.toolDiff(item.tool) ?? [], (span: RowSpan) => {
-                          Span(span.text + '\n')
-                            .fontColor(this.spanColor(span.kind))
-                        }, (span: RowSpan) => span.kind + ':' + span.text)
-                      }
-                        .fontSize(11)
-                        .width('100%')
-                        .margin({ top: 6 })
-                        .padding(7)
-                        .backgroundColor(this.p().codeBlock)
-                        .borderRadius(8)
-                    }
-                    if (item.tool !== null) {
-                      Row() {
-                        Text(item.tool.name + (item.tool.done ? '' : ' · running'))
-                          .fontSize(12)
-                          .fontColor(item.tool.isError ? this.p().destructive : this.p().mutedForeground)
-                          .layoutWeight(1)
-                        Text(this.expandedTool === item.id ? 'Hide' : 'Details')
-                          .fontSize(12)
-                          .fontColor(this.p().primary)
-                          .onClick(() => {
-                            this.expandedTool = this.expandedTool === item.id ? '' : item.id;
-                          })
+                    .width('100%')
+                    .padding({ top: 4, bottom: 4 })
+                    if (this.expandedSteps.indexOf(row.key) >= 0) {
+                      Column() {
+                        ForEach(row.items, (item: HerdrChatItem) => {
+                          Column() {
+                            this.ItemBubble(item)
+                          }
+                          .width('100%')
+                          .alignItems(this.rowAlignment(item.kind))
+                          .padding({ top: 3, bottom: 3 })
+                        }, (item: HerdrChatItem) => this.rowKey(item) + ':g')
                       }
                       .width('100%')
-                      .margin({ top: 5 })
-                      if (this.expandedTool === item.id) {
-                        Column() {
-                          if (item.tool.summary !== null && item.tool.summary.length > 0) {
-                            Text(item.tool.summary)
-                              .fontSize(12)
-                              .fontColor(this.p().foreground2)
-                              .width('100%')
-                          }
-                          if (item.tool.result !== null && item.tool.result.length > 0) {
-                            Text(item.tool.result)
-                              .fontSize(12)
-                              .fontColor(this.p().foreground2)
-                              .width('100%')
-                              .maxLines(12)
-                              .margin({ top: 5 })
-                          }
-                          if (this.isSubagentTool(item.tool)) {
-                            Text(this.subBusy && this.subTool === item.tool.id ? 'Reading…' : 'View subagent')
-                              .fontSize(12)
-                              .fontColor(this.p().primary)
-                              .margin({ top: 6 })
-                              .onClick(() => {
-                                this.openSubagent(item.tool as HerdrChatTool);
-                              })
-                          }
-                        }
-                        .alignItems(HorizontalAlign.Start)
-                        .width('100%')
-                        .margin({ top: 5 })
-                      }
+                      .margin({ top: 2 })
                     }
                   }
-                  .width(this.maxWidth(item.kind))
-                  .padding(11)
-                  .backgroundColor(this.bubble(item.kind))
-                  .borderRadius(16)
-                  .gesture(LongPressGesture({ duration: 450 })
-                    .onAction(() => {
-                      if (item.kind === HerdrChatKind.User && !item.queued) {
-                        this.openTakeBack(item.id);
-                      }
-                    }))
+                  .width('100%')
+                  .padding({ top: 4, bottom: 4 })
+                } else {
+                  this.ItemBubble(row.item as HerdrChatItem)
                 }
-                .width('100%')
-                .alignItems(this.rowAlignment(item.kind))
-                .padding({ top: 4, bottom: 4 })
               }
-            }, (item: HerdrChatItem) => this.rowKey(item) + ':' + this.itemText(item).length + ':' +
-              (item.tool === null ? 'no-tool' : String(item.tool.done)))
+            }, (row: PaneRow) => row.key + ':' + String(row.items.length))
 
             ForEach(this.chat() === null ? [] : this.chat()!.sending, (item: HerdrChatItem) => {
               ListItem() {
