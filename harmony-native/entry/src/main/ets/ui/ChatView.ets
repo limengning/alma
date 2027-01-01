@@ -1,10 +1,14 @@
 import { AppModel } from '../core/AppModel';
 import { Attachments, PickResult } from '../core/Attachments';
+import { BrowserLive } from '../core/BrowserLive';
 import { ComposerDrafts } from '../core/ComposerDrafts';
 import { errorMessage } from '../core/Errors';
 import { PendingApproval, PendingQuestion, QuestionAnswer, QuestionOption, UserQuestion } from '../core/Handoff';
-import { ChatMessage, MessageRole, ModelInfo, OutgoingFile, ScheduledSend, VoiceNote, Workspace } from '../core/Models';
+import { J } from '../core/Json';
+import { LiveLang, LiveLangs, LiveMode, LiveTranslator } from '../core/LiveTranslate';
+import { ChatMessage, MessageRole, ModelInfo, OutgoingFile, Part, ScheduledSend, VoiceNote, Workspace } from '../core/Models';
 import { QuickPhrases } from '../core/QuickPhrases';
+import { RefToken, allocateLabel, materializeReferences, pruneTokens, unmaterializeReferences } from '../core/RefTokens';
 import { RowKeys } from '../core/ThreadLedger';
 import { ComposerFile, QueuedSend, SlashItem, ThreadModel } from '../core/ThreadModel';
 import { VoiceNoteFiles } from '../core/VoiceNotes';
@@ -12,6 +16,7 @@ import { VoiceOut } from '../core/VoiceOut';
 import { VoiceNotePlayer } from '../core/VoicePlayer';
 import { VoiceRecorder } from '../core/VoiceRecorder';
 import { fileKind } from './FileCard';
+import { BrowserPip } from './BrowserLiveView';
 import { MessageRow, MessageRowState } from './MessageRow';
 import { formatTokens, Palette, Theme } from './Theme';
 
@@ -62,7 +67,21 @@ export struct ChatView {
   @State voiceTick: number = 0;
   @State swipeOffset: number = 0;
   @State slashItems: SlashItem[] = [];
+  @State pipArmed: boolean = false;
+  @State pipDismissed: boolean = false;
+  @State pipThread: string = '';
+  @State liveVersion: number = 0;
   private slashFetched: boolean = false;
+  private lastGenerating: boolean = false;
+  private liveTr: LiveTranslator = LiveTranslator.shared();
+  private liveListenerId: string = '';
+  private liveListener: () => void = () => {};
+  @State refResults: RefToken[] = [];
+  @State refKinds: string[] = [];
+  private refTokens: RefToken[] = [];
+  private refKindsFetched: boolean = false;
+  private refSearchSeq: number = 0;
+  private refSearchTimer: number = -1;
 
   private model: ThreadModel | null = null;
   private rowCache: Map<string, MessageRowState> = new Map<string, MessageRowState>();
@@ -96,6 +115,12 @@ export struct ChatView {
       this.syncQuestionAnswers();
     };
     this.app.addListener('chat-view', this.listener);
+    this.liveListenerId = 'chat-view-live';
+    this.liveListener = () => {
+      this.liveVersion++;
+    };
+    this.liveTr.addListener(this.liveListenerId, this.liveListener);
+    this.liveTr.attach(this.app.backend);
     this.lastRecErrorSerial = this.rec().errorSerial;
     this.recListener = () => {
       this.onRecorderUpdate();
@@ -110,6 +135,8 @@ export struct ChatView {
 
   aboutToDisappear(): void {
     this.app.removeListener('chat-view');
+    this.liveTr.removeListener(this.liveListenerId);
+    BrowserLive.shared().release();
     this.rec().removeListener('chat-view-recorder');
     VoiceOut.shared().removeListener('chat-view-voice');
     ComposerDrafts.flush();
@@ -287,7 +314,9 @@ export struct ChatView {
     if (key === null) {
       return;
     }
-    ComposerDrafts.save(key, this.draft, m.mac);
+    // The draft in wire form: `@label` references materialized, so a
+    // reload unmaterializes them into tokens again (ComposerDrafts).
+    ComposerDrafts.save(key, this.materializeDraft(), m.mac);
   }
 
   private restoreDraft(m: ThreadModel | null): void {
@@ -298,8 +327,15 @@ export struct ChatView {
       return;
     }
     const saved = ComposerDrafts.load(key, m.mac);
-    this.draft = saved !== null ? saved : '';
+    // A draft saved with references comes back as `@label` + its tokens.
+    const pair = unmaterializeReferences(saved !== null ? saved : '');
+    this.refTokens = pair[1];
+    this.draft = pair[0];
     this.attachments = [];
+    const shared = this.app.takePendingShare();
+    if (shared !== null) {
+      this.draft = shared;
+    }
   }
 
   private clearSavedDraft(m: ThreadModel | null, editing: boolean): void {
@@ -312,10 +348,63 @@ export struct ChatView {
     }
   }
 
+  /** The agent is in the computer's sidebar browser right now: arm the
+   *  floating thumbnail (the Browser tools, or `alma iab` from the CLI;
+   *  Chrome Relay `alma browser` is the user's own Chrome and never arms). */
+  private agentInBrowser(m: ThreadModel): boolean {
+    if (!m.isGenerating) {
+      return false;
+    }
+    const msgs = m.messages;
+    const last = msgs.length > 0 ? msgs[msgs.length - 1] : null;
+    if (last === null || last.role !== MessageRole.ASSISTANT) {
+      return false;
+    }
+    let tool: Part | null = null;
+    for (const p of last.parts) {
+      if (p.isTool()) {
+        tool = p;
+      }
+    }
+    if (tool === null) {
+      return false;
+    }
+    const name = tool.toolName ?? '';
+    if (name.startsWith('Browser')) {
+      return name !== 'BrowserClose';
+    }
+    if (name === 'Bash' && !tool.input.isNull()) {
+      const cmd = tool.input.str('command');
+      if (cmd !== null) {
+        return cmd.includes('alma iab ') && !cmd.includes('alma iab pip ');
+      }
+    }
+    return false;
+  }
+
+  private syncPip(m: ThreadModel | null): void {
+    if (m !== null) {
+      if (m.isGenerating && !this.lastGenerating) {
+        // The turn just started: the last turn's page is old news.
+        this.pipArmed = false;
+        this.pipDismissed = false;
+      }
+      if (!this.pipArmed && this.agentInBrowser(m)) {
+        this.pipArmed = true;
+        this.pipThread = m.threadId;
+      }
+    } else {
+      this.pipArmed = false;
+      this.pipThread = '';
+    }
+    this.lastGenerating = m !== null && m.isGenerating;
+  }
+
   private sync(): void {
     const m = this.app.currentThreadModel();
     this.model = m;
     this.syncRetryTimer(m);
+    this.syncPip(m);
     if (m !== null && !this.slashFetched) {
       this.slashFetched = true;
       m.slashItems().then((items: SlashItem[]) => {
@@ -898,7 +987,108 @@ export struct ChatView {
     if (this.sheet === 'quick') {
       return 'Quick phrases';
     }
+    if (this.sheet === 'live') {
+      return 'Live translation';
+    }
     return 'Chat options';
+  }
+
+  private liveModelLine(): string {
+    if (this.liveTr.unsupported) {
+      return 'This computer’s Alma has no live translation.';
+    }
+    const m = this.liveTr.model;
+    if (m === null) {
+      return 'Translations are made by the computer’s translation model.';
+    }
+    if (m.missing()) {
+      return 'The computer has no translation model set yet (Settings → Chat → Live translation there).';
+    }
+    return 'Translated by ' + (m.model ?? 'the computer') + '.';
+  }
+
+  private pickLiveMode(m: string): void {
+    this.liveTr.choose(m);
+    this.liveVersion++;
+  }
+
+  private pickLiveSource(code: string): void {
+    this.liveTr.setLanguages(code, this.liveTr.target);
+    this.liveVersion++;
+  }
+
+  private pickLiveTarget(code: string): void {
+    this.liveTr.setLanguages(this.liveTr.source, code);
+    this.liveVersion++;
+  }
+
+  @Builder
+  private liveChip(label: string, on: boolean, pick: () => void) {
+    Button(label)
+      .fontSize(13)
+      .fontColor(on ? this.p().primaryForeground : this.p().foreground)
+      .backgroundColor(on ? this.p().primary : this.p().card)
+      .height(32)
+      .borderRadius(16)
+      .padding({ left: 12, right: 12 })
+      .margin({ right: 6, top: 4 })
+      .onClick(() => {
+        pick();
+      })
+  }
+
+  @Builder
+  private liveSheetBody() {
+    Text(this.liveModelLine())
+      .fontSize(12)
+      .fontColor(this.p().mutedForeground)
+      .width('100%')
+      .padding({ left: 4, bottom: 4 })
+    Text('Mode')
+      .fontSize(13)
+      .fontColor(this.p().mutedForeground)
+      .width('100%')
+      .padding({ left: 4 })
+    Row({ space: 6 }) {
+      this.liveChip('Original', this.liveTr.mode === LiveMode.original, (): void => {
+        this.pickLiveMode(LiveMode.original);
+      })
+      this.liveChip('Translation', this.liveTr.mode === LiveMode.translation, (): void => {
+        this.pickLiveMode(LiveMode.translation);
+      })
+      this.liveChip('Bilingual', this.liveTr.mode === LiveMode.bilingual, (): void => {
+        this.pickLiveMode(LiveMode.bilingual);
+      })
+    }
+    .width('100%')
+    .padding({ left: 4, bottom: 4 })
+    Text('Read the replies in')
+      .fontSize(13)
+      .fontColor(this.p().mutedForeground)
+      .width('100%')
+      .padding({ left: 4 })
+    Flex({ wrap: FlexWrap.Wrap }) {
+      ForEach(LiveLangs.targets(), (l: LiveLang) => {
+        this.liveChip(l.name, this.liveTr.target === l.code, (): void => {
+          this.pickLiveTarget(l.code);
+        })
+      }, (l: LiveLang) => 't' + l.code + '|' + (this.liveTr.target === l.code ? '1' : '0'))
+    }
+    .width('100%')
+    Text('Assume the agent writes in')
+      .fontSize(13)
+      .fontColor(this.p().mutedForeground)
+      .width('100%')
+      .padding({ left: 4, top: 4 })
+    Flex({ wrap: FlexWrap.Wrap }) {
+      ForEach(LiveLangs.sources(), (l: LiveLang) => {
+        this.liveChip(l.name, this.liveTr.source === l.code, (): void => {
+          this.pickLiveSource(l.code);
+        })
+      }, (l: LiveLang) => 's' + l.code + '|' + (this.liveTr.source === l.code ? '1' : '0'))
+    }
+    .width('100%')
+    .padding({ bottom: 4 })
   }
 
   private pickModel(id: string): void {
@@ -1121,9 +1311,10 @@ export struct ChatView {
       files.push(new OutgoingFile(f.mediaType, f.dataURL, f.filename));
     }
     const wasEditing = m.editing !== null;
+    const wire = this.materializeDraft().trim();
     if (queue) {
       if (m.isGenerating) {
-        m.enqueue(text, files);
+        m.enqueue(wire, files);
         this.draft = '';
         this.attachments = [];
         this.attachMenu = false;
@@ -1134,12 +1325,14 @@ export struct ChatView {
     }
     const reply = m.takeReply();
     this.draft = '';
+    this.refTokens = [];
+    this.refResults = [];
     this.attachments = [];
     this.attachMenu = false;
     this.followBottom = true;
     this.clearSavedDraft(m, wasEditing);
     VoiceOut.shared().expectReply(m.threadId, m.messages);
-    m.send(text, files, 0, reply, null).catch((e: Error) => {
+    m.send(wire, files, 0, reply, null).catch((e: Error) => {
     });
     setTimeout(() => {
       this.scrollLatest();
@@ -1165,6 +1358,136 @@ export struct ChatView {
   private insertSlash(item: SlashItem): void {
     this.draft = item.insert;
     this.persistDraft(this.model);
+  }
+
+  /** The `@query` run the draft's end (the caret) sits in, or null: the
+   *  last `@` that begins a word, no newline, no double space, and not
+   *  a picked label's (ComposerTrigger.detect + openAt). */
+  private atQuery(): string | null {
+    const text = this.draft;
+    const at = text.lastIndexOf('@');
+    if (at < 0) {
+      return null;
+    }
+    if (at !== 0 && !this.isDraftWhitespace(text.charAt(at - 1))) {
+      return null;
+    }
+    const run = text.substring(at + 1);
+    if (run.length > 60) {
+      return null;
+    }
+    for (let i = 0; i < run.length; i++) {
+      const c = run.charAt(i);
+      if (c === '\n' || c === '\r') {
+        return null;
+      }
+    }
+    if (run.indexOf('  ') >= 0) {
+      return null;
+    }
+    for (const token of this.refTokens) {
+      if (run === token.label || run.startsWith(token.label + ' ')) {
+        return null;
+      }
+    }
+    return run;
+  }
+
+  /** Whether the draft's end (the caret) sits in an `@query` run. */
+  private inAtRun(): boolean {
+    return this.atQuery() !== null;
+  }
+
+  private isDraftWhitespace(c: string): boolean {
+    return c === ' ' || c === '\t' || c === '\n' || c === '\r';
+  }
+
+  /** The reference kinds once connected, then what the query matches. */
+  private fetchRefKinds(): void {
+    if (this.refKindsFetched) {
+      return;
+    }
+    this.refKindsFetched = true;
+    const api = this.app.apiNow();
+    if (api === null) {
+      return;
+    }
+    api.referenceKinds().then((kinds: J[]) => {
+      const out: string[] = [];
+      for (const k of kinds) {
+        const id = k.str('kind');
+        const avail = k.bool('available');
+        if (id !== null && avail !== false) {
+          out.push(id);
+        }
+      }
+      this.refKinds = out;
+    }).catch((e: Error) => {
+    });
+  }
+
+  private searchReferences(q: string): void {
+    const seq = ++this.refSearchSeq;
+    const api = this.app.apiNow();
+    if (api === null) {
+      return;
+    }
+    api.referenceSearch(q, []).then((results: J[]) => {
+      if (seq !== this.refSearchSeq) {
+        return;
+      }
+      const out: RefToken[] = [];
+      for (const r of results.slice(0, 12)) {
+        const uri = r.str('uri');
+        const title = r.str('title');
+        if (uri === null || title === null) {
+          continue;
+        }
+        const row = new RefToken();
+        row.label = allocateLabel(title, uri, this.refTokens);
+        row.uri = uri;
+        row.kind = r.str('kind') ?? 'file';
+        out.push(row);
+      }
+      this.refResults = out;
+    }).catch((e: Error) => {
+    });
+  }
+
+  /** Searches what is typed after the `@`, debounced a little. */
+  private refSearchChanged(): void {
+    this.fetchRefKinds();
+    const q = this.atQuery();
+    if (this.refSearchTimer >= 0) {
+      clearTimeout(this.refSearchTimer);
+      this.refSearchTimer = -1;
+    }
+    if (q === null) {
+      this.refResults = [];
+      return;
+    }
+    this.refSearchTimer = setTimeout((): void => {
+      this.refSearchTimer = -1;
+      this.searchReferences(q);
+    }, 150);
+  }
+
+  /** A pick: `@label` goes where the run was, a space after it. */
+  private insertReference(token: RefToken): void {
+    const q = this.atQuery();
+    const text = this.draft;
+    const at = q !== null && q.length > 0 ? text.lastIndexOf('@' + q) : text.lastIndexOf('@');
+    const head = at >= 0 ? text.substring(0, at) + '@' + token.label + ' ' : text;
+    this.refTokens = pruneTokens(this.refTokens.concat([token]), head);
+    this.draft = head;
+    this.refResults = [];
+    this.persistDraft(this.model);
+  }
+
+  /** The draft as the wire sees it: `@[label](alma://…)` for every
+   *  label still in it. */
+  private materializeDraft(): string {
+    return materializeReferences(this.draft, this.refTokens);
   }
 
   private quickPhrases(): string[] {    return this.tick >= 0 ? QuickPhrases.phrases().slice(0, QuickPhrases.limit) : [];
@@ -1783,7 +2106,8 @@ export struct ChatView {
                   state: row,
                   model: this.model,
                   foldingTools: this.foldingTools(),
-                  foldsThinking: this.foldsThinking()
+                  foldsThinking: this.foldsThinking(),
+                  liveChat: true
                 })
               }
               .gesture(PanGesture({ fingers: 1, direction: PanDirection.Left, distance: 60 })
@@ -2536,6 +2860,37 @@ export struct ChatView {
                 .alignItems(VerticalAlign.Center)
               }
             } else {
+              if (this.inAtRun() && this.refResults.length > 0) {
+                Column() {
+                  ForEach(this.refResults, (token: RefToken) => {
+                    Row() {
+                      Text('@' + token.label)
+                        .fontSize(13)
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(this.p().foreground)
+                        .maxLines(1)
+                        .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      Text(token.kind)
+                        .fontSize(10)
+                        .fontColor(this.p().mutedForeground)
+                        .backgroundColor(this.p().secondary)
+                        .borderRadius(8)
+                        .padding({ left: 6, right: 6, top: 1, bottom: 1 })
+                        .margin({ left: 8 })
+                    }
+                    .width('100%')
+                    .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+                    .onClick(() => {
+                      this.insertReference(token);
+                    })
+                  }, (token: RefToken) => token.uri + ':' + token.label)
+                }
+                .width('100%')
+                .backgroundColor(this.p().popover)
+                .borderRadius(12)
+                .border({ width: 0.5, color: this.p().border })
+                .margin({ bottom: 4 })
+              }
               if (this.slashMatches().length > 0) {
                 Column() {
                   ForEach(this.slashMatches(), (item: SlashItem) => {
@@ -2592,6 +2947,7 @@ export struct ChatView {
                   .onChange((value: string) => {
                     this.draft = value;
                     this.syncOptimizeDraft(value);
+                    this.refSearchChanged();
                     this.persistDraft(this.model);
                   })
                 if (this.canRecord()) {
@@ -2682,6 +3038,18 @@ export struct ChatView {
       .height('100%')
       .backgroundColor(this.p().background)
       .translate({ x: this.swipeOffset })
+
+      if (this.pipArmed && !this.pipDismissed && this.pipThread.length > 0) {
+        BrowserPip({
+          threadId: this.pipThread,
+          onOpen: () => {
+            this.app.openBrowserLive(this.pipThread);
+          },
+          onClose: () => {
+            this.pipDismissed = true;
+          }
+        })
+      }
 
       if (this.sheet.length > 0) {
         Column()
@@ -2885,6 +3253,8 @@ export struct ChatView {
                 }
                 .width('100%')
                 .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+              } else if (this.sheet === 'live') {
+                this.liveSheetBody()
               } else if (this.sheet === 'schedule') {
                 TextArea({ text: this.scheduleText, placeholder: 'Message' })
                   .width('100%')
@@ -3047,6 +3417,17 @@ export struct ChatView {
                     .margin({ top: 6 })
                     .onClick(() => {
                       this.openSheet('schedule');
+                    })
+                  Button('Live translation…')
+                    .width('100%')
+                    .height(42)
+                    .fontSize(14)
+                    .fontColor(this.p().foreground)
+                    .backgroundColor(this.p().secondary)
+                    .borderRadius(12)
+                    .margin({ top: 6 })
+                    .onClick(() => {
+                      this.openSheet('live');
                     })
                   Button('Delete chat')
                     .width('100%')

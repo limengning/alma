@@ -73,6 +73,34 @@ test("herdr uses Android's snapshot, delta and chat contracts", () => {
     expect(herdr).toContain("this.sentAs.set(item.id, key)");
 });
 
+test("legion shows the ops and squads the computer runs", () => {
+    const herdr = source("entry/src/main/ets/core/herdr/HerdrModel.ets");
+    const legion = source("entry/src/main/ets/ui/LegionView.ets");
+    const index = source("entry/src/main/ets/pages/Index.ets");
+    expect(herdr).toContain("'/api/legion/active'");
+    expect(herdr).toContain("'/api/legion/squads'");
+    expect(herdr).toContain("'/api/legion/deploy'");
+    expect(herdr).toContain("'/api/legion/pause'");
+    expect(herdr).toContain("'/api/legion/answer'");
+    expect(legion).toContain("needs you · ");
+    expect(legion).toContain("'herdr:'");
+    expect(legion).toContain("'alma:'");
+    expect(index).toContain("LegionHomeView()");
+});
+
+test("the chat composer picks references with @", () => {
+    const api = source("entry/src/main/ets/core/AlmaAPI.ets");
+    const refs = source("entry/src/main/ets/core/RefTokens.ets");
+    const chat = source("entry/src/main/ets/ui/ChatView.ets");
+    expect(api).toContain("'/api/refs/kinds'");
+    expect(api).toContain("'/api/refs/search?q='");
+    expect(refs).toContain("export function materializeReferences");
+    expect(refs).toContain("export function unmaterializeReferences");
+    expect(chat).toContain("this.materializeDraft()");
+    expect(chat).toContain("unmaterializeReferences(saved !== null ? saved : '')");
+    expect(chat).toContain("m.send(wire, files, 0, reply, null)");
+});
+
 test("Agents/herdr routes and back behavior stay wired", () => {
     const app = source("entry/src/main/ets/core/AppModel.ets");
     const index = source("entry/src/main/ets/pages/Index.ets");
@@ -173,4 +201,52 @@ test("herdr pane completes the chat: todos, settings, questions, take-back, find
     expect(home).toContain("renameWorkspace");
     expect(home).toContain("'worktree'");
     expect(home).toContain("'permission_mode'");
+});
+
+test("tools, messages and the media they carry render their images", () => {
+    const herdr = source("entry/src/main/ets/core/herdr/HerdrModel.ets");
+    const media = source("entry/src/main/ets/core/herdr/Media.ets");
+    const pane = source("entry/src/main/ets/ui/AgentPaneView.ets");
+    expect(herdr).toContain("out.resultImages.push(url)");
+    expect(herdr).toContain("out.images.push(url)");
+    expect(media).toContain("'/api/herdr/file?path='");
+    expect(media).toContain("png|jpe?g|gif|webp|heic");
+    expect(pane).toContain("this.toolImages(item.tool)");
+    expect(pane).toContain("this.itemImages(item)");
+    expect(pane).toContain("herdrImagePaths(item.text ?? '')");
+    expect(pane).toContain("Message from @");
+});
+
+test("the launch sheet picks from the computer's model catalog", () => {
+    const herdr = source("entry/src/main/ets/core/herdr/HerdrModel.ets");
+    const home = source("entry/src/main/ets/ui/AgentsHomeView.ets");
+    expect(herdr).toContain("'/api/herdr/models?agent='");
+    expect(home).toContain("launchModels(this.launchAgent, cwd)");
+    expect(home).toContain("flag.replace('{model}', m)");
+    expect(home).toContain("flag.replace('{effort}', e)");
+    expect(home).toContain("Button('Default')");
+});
+
+test("workspace icons load and set through the shared route", () => {
+    const herdr = source("entry/src/main/ets/core/herdr/HerdrModel.ets");
+    const home = source("entry/src/main/ets/ui/AgentsHomeView.ets");
+    expect(herdr).toContain("'/api/herdr/workspace-icons'");
+    expect(home).toContain("agents.setWorkspaceIcon(workspaceId, file.dataURL)");
+    expect(home).toContain("agents.setWorkspaceIcon(workspaceId, null)");
+    expect(home).toContain("this.iconOf(workspace.id)");
+});
+
+test("boards run on the shared /api/boards routes", () => {
+    const herdr = source("entry/src/main/ets/core/herdr/HerdrModel.ets");
+    const boards = source("entry/src/main/ets/ui/BoardsView.ets");
+    const index = source("entry/src/main/ets/pages/Index.ets");
+    expect(herdr).toContain("'/api/boards'");
+    expect(herdr).toContain("'/api/boards/cards/'");
+    expect(herdr).toContain("'/run'");
+    expect(herdr).toContain("'/send'");
+    expect(herdr).toContain("'/gather'");
+    expect(boards).toContain("this.cardsIn(this.column)");
+    expect(boards).toContain("'needsYou'");
+    expect(boards).toContain("this.app.openAgentPane(paneId)");
+    expect(index).toContain("BoardsView()");
 });

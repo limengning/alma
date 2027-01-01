@@ -57,6 +57,11 @@ export struct ImageViewer {
     });
   }
 
+  /** Annotate &amp; Edit needs a chat to send the result into. */
+  private canAnnotate(): boolean {
+    return this.app.currentThreadModel() !== null;
+  }
+
   private async load(gen: number): Promise<void> {
     const res: RemoteLoadResult = await RemoteImages.loadAny(this.app.apiNow(), this.url, 3200);
     if (gen !== this.generation) {
@@ -231,6 +236,20 @@ export struct ImageViewer {
           .onClick(() => {
             this.app.closeLightbox();
           })
+        Blank()
+        if (this.canAnnotate()) {
+          Button('Annotate & Edit')
+            .fontSize(13)
+            .fontColor('#ffffff')
+            .backgroundColor('#66000000')
+            .height(38)
+            .borderRadius(19)
+            .padding({ left: 12, right: 12 })
+            .onClick(() => {
+              this.app.closeLightbox();
+              this.app.openAnnotate(this.url);
+            })
+        }
       }
       .width('100%')
       .padding({ left: 14, top: 48, right: 14 })

@@ -19,6 +19,14 @@
     {
       "name": "microphone_reason",
       "value": "Record voice messages to send in chat"
+    },
+    {
+      "name": "widget_display_name",
+      "value": "Alma"
+    },
+    {
+      "name": "widget_desc",
+      "value": "See when an agent needs you, and open Alma"
     }
   ]
 }

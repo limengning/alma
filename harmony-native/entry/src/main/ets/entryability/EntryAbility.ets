@@ -2,6 +2,9 @@ import { AbilityConstant, Configuration, ConfigurationConstant, UIAbility, Want 
 import { window } from '@kit.ArkUI';
 import { AppModel } from '../core/AppModel';
 import { ComposerDrafts } from '../core/ComposerDrafts';
+import { KeepAlive } from '../core/KeepAlive';
+import { PushBridge } from '../core/PushBridge';
+import { ShareIO } from '../core/ShareIO';
 import { Store } from '../core/Store';
 
 export default class EntryAbility extends UIAbility {
@@ -10,6 +13,8 @@ export default class EntryAbility extends UIAbility {
 
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     Store.init(this.context);
+    PushBridge.refreshToken().catch((e: Error) => {
+    });
     this.syncSystemTheme();
     this.handleWant(want);
   }
@@ -25,11 +30,21 @@ export default class EntryAbility extends UIAbility {
       if (typeof threadId === 'string' && threadId.length > 0) {
         AppModel.shared().openThreadFromNotification(threadId);
       }
+      const page = params['page'];
+      if (typeof page === 'string' && page === 'agents') {
+        AppModel.shared().openAgents();
+      }
     }
     const uri = want.uri;
     if (uri !== undefined && uri.length > 0) {
       AppModel.shared().openLink(uri);
     }
+    ShareIO.textFromWant(want).then((text: string) => {
+      if (text.length > 0) {
+        AppModel.shared().openSharedText(text);
+      }
+    }).catch((e: Error) => {
+    });
   }
 
   onConfigurationUpdate(newConfig: Configuration): void {
@@ -44,6 +59,8 @@ export default class EntryAbility extends UIAbility {
   onForeground(): void {
     AppModel.shared().setForeground(true);
     AppModel.shared().resume();
+    KeepAlive.ensure().catch((e: Error) => {
+    });
   }
 
   onBackground(): void {
@@ -73,6 +90,8 @@ export default class EntryAbility extends UIAbility {
     ComposerDrafts.flush();
     AppModel.shared().setForeground(false);
     AppModel.shared().removeListener('entry-ability');
+    KeepAlive.stop().catch((e: Error) => {
+    });
   }
 
   private applySystemBars(): void {

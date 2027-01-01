@@ -6,6 +6,7 @@ import { ChatMessage, MessageReaction, MessageRole, Part, PartKind, VoiceNote } 
 import { ThreadModel } from '../core/ThreadModel';
 import { SpeechText, VoiceOut } from '../core/VoiceOut';
 import { FileCard, isImageAttachment } from './FileCard';
+import { LiveProse } from './LiveProse';
 import { MarkdownText } from './MarkdownText';
 import { RemoteImage } from './RemoteImage';
 import { formatDuration, Palette, Theme } from './Theme';
@@ -48,6 +49,7 @@ export struct MessageRow {
   model: ThreadModel | null = null;
   @Prop foldingTools: string = 'auto';
   @Prop foldsThinking: boolean = false;
+  @Prop liveChat: boolean = false;
   @State choices: Map<string, boolean> = new Map<string, boolean>();
   @State showReactions: boolean = false;
   @State voiceTick: number = 0;
@@ -436,12 +438,22 @@ export struct MessageRow {
             ForEach(this.msg().parts, (p: Part, index: number) => {
               if (p.kind === PartKind.TEXT) {
                 if (p.text.length > 0) {
-                  MarkdownText({
-                    markdown: p.text,
-                    dark: this.state.dark,
-                    textColor: this.p().foreground,
-                    fontSize: 16
-                  })
+                  if (this.liveChat && !this.state.streaming) {
+                    LiveProse({
+                      text: p.text,
+                      live: false,
+                      dark: this.state.dark,
+                      textColor: this.p().foreground,
+                      fontSize: 16
+                    })
+                  } else {
+                    MarkdownText({
+                      markdown: p.text,
+                      dark: this.state.dark,
+                      textColor: this.p().foreground,
+                      fontSize: 16
+                    })
+                  }
                 }
               } else if (p.kind === PartKind.REASONING) {
                 Column({ space: 4 }) {

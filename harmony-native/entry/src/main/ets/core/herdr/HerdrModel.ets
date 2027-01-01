@@ -1,6 +1,7 @@
 import { parseIsoOr } from '../Bytes';
 import { Backend } from '../Backend';
 import { Idempotency } from '../Backend';
+import { CardSync } from '../CardSync';
 import { APIError } from '../Errors';
 import { J } from '../Json';
 import { randomUuid } from '../Bytes';
@@ -139,6 +140,8 @@ export class HerdrModel {
       const raw = message.get('snapshot');
       this.snapshot = HerdrSnapshot.from(raw);
       this.connected = true;
+      CardSync.updateNeeds(this.snapshot.needsYou().length).catch((e: Error) => {
+      });
       this.notify();
       return true;
     }
@@ -148,6 +151,8 @@ export class HerdrModel {
       this.offlineReason = online ? '' : (message.str('reason') ?? '');
       if (!online) {
         this.snapshot = new HerdrSnapshot();
+        CardSync.updateNeeds(0).catch((e: Error) => {
+        });
       }
       this.notify();
       return true;
@@ -637,6 +642,150 @@ export class HerdrModel {
 
   /** Asks the computer's tool model for one summary per step group
    *  (`/api/herdr/step-summaries`); without a tool model: empty. */
+  /** The models an agent can start on here (`/api/herdr/models`), with
+   *  the flags that start it on each and what its config starts on. */
+  async launchModels(agent: string, cwd: string): Promise<J | null> {
+    let path = '/api/herdr/models?agent=' + encodeQueryComponent(agent);
+    if (cwd.length > 0) {
+      path += '&cwd=' + encodeQueryComponent(cwd);
+    }
+    return this.restGet(path);
+  }
+
+  /** The icons a workspace's card shows (`/api/herdr/workspace-icons`):
+   *  `{ icons: { [workspace_id]: data: URL }, custom: [workspace_id] }`. */
+  async workspaceIcons(): Promise<J | null> {
+    return this.restGet('/api/herdr/workspace-icons');
+  }
+
+  // Legion: the operations in progress and the squads, reached from the
+  // agents list like the boards (AgentLegionView.kt, legion/routes.ts).
+
+  /** Every operation in progress (`/api/legion/active`). */
+  async legionActive(): Promise<J | null> {
+    return this.restGet('/api/legion/active');
+  }
+
+  /** Every squad; null from a computer without legions (404). */
+  async legionSquads(): Promise<J | null> {
+    return this.restGet('/api/legion/squads');
+  }
+
+  /** Starts an operation: the commander's ref and the operation's id. */
+  async legionDeploy(squad: string, task: string): Promise<J | null> {
+    const body = new Map<string, J>();
+    body.set('squad', J.vStr(squad));
+    body.set('task', J.vStr(task));
+    return this.restPost('/api/legion/deploy', J.vObj(body));
+  }
+
+  /** An operation the ref commands or serves in; null when there is none. */
+  async legionOp(ref: string): Promise<J | null> {
+    const json = await this.restGet('/api/legion/op?ref=' + encodeQueryComponent(ref));
+    return json;
+  }
+
+  /** Pauses or resumes an operation. */
+  async legionPause(op: string, paused: boolean): Promise<J | null> {
+    const body = new Map<string, J>();
+    body.set('op', J.vStr(op));
+    body.set('paused', J.vBool(paused));
+    return this.restPost('/api/legion/pause', J.vObj(body));
+  }
+
+  /** Confirms an operation that waits on the user's go. */
+  async legionConfirm(op: string): Promise<J | null> {
+    const body = new Map<string, J>();
+    body.set('op', J.vStr(op));
+    return this.restPost('/api/legion/confirm', J.vObj(body));
+  }
+
+  /** Answers (or dismisses) one of an operation's open questions. */
+  async legionAnswer(op: string, askId: string, answer: string, dismiss: boolean): Promise<J | null> {
+    const body = new Map<string, J>();
+    body.set('op', J.vStr(op));
+    body.set('ask', J.vStr(askId));
+    if (dismiss) {
+      body.set('dismiss', J.vBool(true));
+    } else {
+      body.set('answer', J.vStr(answer));
+    }
+    return this.restPost('/api/legion/answer', J.vObj(body));
+  }
+
+  /** Sets (or clears, with a null image) a workspace's own icon. */
+  async setWorkspaceIcon(workspace: string, image: string | null): Promise<J | null> {
+    const body = new Map<string, J>();
+    body.set('workspace', J.vStr(workspace));
+    body.set('image', image === null ? J.vNull() : J.vStr(image));
+    return this.restPut('/api/herdr/workspace-icons', J.vObj(body));
+  }
+
+  /** A board list as `/api/boards` hands it; null from an older computer. */
+  async boards(): Promise<J | null> {
+    return this.restGet('/api/boards');
+  }
+
+  /** One board with its cards' live chat statuses (`/api/boards/:id`). */
+  async board(boardId: string): Promise<J | null> {
+    return this.restGet('/api/boards/' + encodeQueryComponent(boardId));
+  }
+
+  async newBoard(fields: J): Promise<J | null> {
+    return this.restPost('/api/boards', fields);
+  }
+
+  async patchBoard(boardId: string, fields: J): Promise<J | null> {
+    return this.restPatch('/api/boards/' + encodeQueryComponent(boardId), fields);
+  }
+
+  async deleteBoard(boardId: string): Promise<J | null> {
+    return this.restDelete('/api/boards/' + encodeQueryComponent(boardId));
+  }
+
+  async addCard(boardId: string, fields: J): Promise<J | null> {
+    return this.restPost('/api/boards/' + encodeQueryComponent(boardId) + '/cards', fields);
+  }
+
+  async patchCard(cardId: string, fields: J): Promise<J | null> {
+    return this.restPatch('/api/boards/cards/' + encodeQueryComponent(cardId), fields);
+  }
+
+  async deleteCard(cardId: string): Promise<J | null> {
+    return this.restDelete('/api/boards/cards/' + encodeQueryComponent(cardId));
+  }
+
+  /** Runs a card's chat on its prompt (`/api/boards/cards/:id/run`). */
+  async runCard(cardId: string): Promise<J | null> {
+    return this.restPost('/api/boards/cards/' + encodeQueryComponent(cardId) + '/run', J.vObj(new Map<string, J>()));
+  }
+
+  /** Sends text to a card's running chat (`/api/boards/cards/:id/send`). */
+  async sendCard(cardId: string, text: string): Promise<J | null> {
+    const body = new Map<string, J>();
+    body.set('text', J.vStr(text));
+    return this.restPost('/api/boards/cards/' + encodeQueryComponent(cardId) + '/send', J.vObj(body));
+  }
+
+  /** Fills the board in from the agents' work (`/api/boards/:id/gather`). */
+  async gatherBoard(boardId: string): Promise<J | null> {
+    return this.restPost('/api/boards/' + encodeQueryComponent(boardId) + '/gather', J.vObj(new Map<string, J>()));
+  }
+
+  /** A PATCH as `restPut` makes it; the boards' edits are PATCHes. */
+  private async restPatch(path: string, body: J): Promise<J | null> {
+    const response = await this.backend.patch(path, body);
+    const json = response.json();
+    if (json === null) {
+      return null;
+    }
+    const error = json.get('error');
+    if (error !== null && error.isObj()) {
+      throw new HerdrApiError(error.str('message') ?? 'herdr error', error.str('code') ?? '');
+    }
+    return json;
+  }
+
   async stepSummaries(paneID: string, sessionId: string, groups: J[]): Promise<J | null> {
     const body = new Map<string, J>();
     body.set('pane_id', J.vStr(paneID));
@@ -682,6 +831,9 @@ export class HerdrChatTool {
   /** The call's arguments as the transcript records them (trimmed), for
    *  the per-tool views: Edit's diff, Write's content, Bash's command. */
   input: J | null = null;
+  /** Images the call's result carries (`result_images`, e.g. a screenshot
+   *  a browser tool took): `/api/…` URLs or paths on the computer. */
+  resultImages: string[] = [];
 
   static parse(json: J | null): HerdrChatTool | null {
     if (json === null || !json.isObj()) {
@@ -700,6 +852,16 @@ export class HerdrChatTool {
     out.isError = json.bool('is_error') ?? false;
     out.done = json.bool('done') ?? false;
     out.input = json.get('input');
+    const images = json.get('result_images');
+    const list = images === null ? null : images.asArray();
+    if (list !== null) {
+      for (const img of list) {
+        const url = img.str('url');
+        if (url !== null && url.length > 0) {
+          out.resultImages.push(url);
+        }
+      }
+    }
     return out;
   }
 }
@@ -711,6 +873,16 @@ export class HerdrChatItem {
   queued: boolean = false;
   time: number = 0;
   tool: HerdrChatTool | null = null;
+  /** Images the item carries (`images`, the user's attachments). */
+  images: string[] = [];
+  /** `teammate`: who sent it. */
+  from: string | null = null;
+  /** `teammate`: the sender's one-line summary. */
+  summary: string | null = null;
+  /** `notice`: "input" for a slash command, "output" for what it printed. */
+  command: string | null = null;
+  /** `recap`: what the user first asked of the session. */
+  ask: string | null = null;
 
   static parse(json: J): HerdrChatItem | null {
     const id = json.str('id');
@@ -741,6 +913,20 @@ export class HerdrChatItem {
     out.queued = json.bool('queued') ?? false;
     out.time = parseIsoOr(json.str('time'));
     out.tool = HerdrChatTool.parse(json.get('tool'));
+    const images = json.get('images');
+    const list = images === null ? null : images.asArray();
+    if (list !== null) {
+      for (const img of list) {
+        const url = img.str('url');
+        if (url !== null && url.length > 0) {
+          out.images.push(url);
+        }
+      }
+    }
+    out.from = json.str('from');
+    out.summary = json.str('summary');
+    out.command = json.str('command');
+    out.ask = json.str('ask');
     return out;
   }
 }

@@ -11,7 +11,9 @@ import { ComposerDrafts } from './ComposerDrafts';
 import { HandoffSocket, PendingApproval, PendingQuestion, QuestionAnswer } from './Handoff';
 import { ChatMessage, ChatThread, MessageRole, ModelInfo, ScheduledSend, ThreadLabel, Workspace, collapseWhitespace } from './Models';
 import { AgentChatModel, HerdrModel } from './herdr/HerdrModel';
+import { KeepAlive } from './KeepAlive';
 import { LocalNotify } from './LocalNotify';
+import { Reminders } from './Reminders';
 import { ThreadCache } from './ThreadCache';
 import { ThreadEvent, ThreadSocket } from './ThreadSocket';
 import { ThreadHost, ThreadModel } from './ThreadModel';
@@ -84,9 +86,13 @@ export class AppModel implements ThreadHost {
   settingsOpen: boolean = false;
   archivedOpen: boolean = false;
   agentsOpen: boolean = false;
+  boardsOpen: boolean = false;
+  legionOpen: boolean = false;
   agentPaneId: string | null = null;
   pairingNotice: string | null = null;
   generalNotice: string | null = null;
+  /** Text handed over by another app's share panel, waiting for a new chat. */
+  pendingShare: string | null = null;
   systemDark: boolean = false;
   themeMode: string = 'system';
   deletedTick: number = 0;
@@ -96,6 +102,8 @@ export class AppModel implements ThreadHost {
   tableMarkdown: string | null = null;
   mermaidCode: string | null = null;
   browserUrl: string | null = null;
+  annotateUrl: string | null = null;
+  browserLiveThreadId: string | null = null;
   foreground: boolean = true;
   notificationsEnabled: boolean | null = null;
   pendingQuestions: PendingQuestion[] = [];
@@ -309,6 +317,38 @@ export class AppModel implements ThreadHost {
       return;
     }
     this.browserUrl = null;
+    this.notify();
+  }
+
+  openAnnotate(url: string): void {
+    if (url.length === 0) {
+      return;
+    }
+    this.annotateUrl = url;
+    this.notify();
+  }
+
+  closeAnnotate(): void {
+    if (this.annotateUrl === null) {
+      return;
+    }
+    this.annotateUrl = null;
+    this.notify();
+  }
+
+  openBrowserLive(threadId: string): void {
+    if (threadId.length === 0) {
+      return;
+    }
+    this.browserLiveThreadId = threadId;
+    this.notify();
+  }
+
+  closeBrowserLive(): void {
+    if (this.browserLiveThreadId === null) {
+      return;
+    }
+    this.browserLiveThreadId = null;
     this.notify();
   }
 
@@ -1072,6 +1112,23 @@ export class AppModel implements ThreadHost {
     this.notify();
   }
 
+  /** Text another app shared in: opens a new chat with it in the composer. */
+  openSharedText(text: string): void {
+    const trimmed = text.trim();
+    if (trimmed.length === 0) {
+      return;
+    }
+    this.pendingShare = trimmed;
+    this.openNewChat(null, false);
+  }
+
+  /** Hands the pending shared text to the composer and clears it. */
+  takePendingShare(): string | null {
+    const shared = this.pendingShare;
+    this.pendingShare = null;
+    return shared;
+  }
+
   private lookupPendingThread(fullList: boolean): boolean {
     const id = this.pendingThreadId;
     if (id === null) {
@@ -1197,6 +1254,26 @@ export class AppModel implements ThreadHost {
     this.notify();
   }
 
+  openBoards(): void {
+    this.boardsOpen = true;
+    this.notify();
+  }
+
+  closeBoards(): void {
+    this.boardsOpen = false;
+    this.notify();
+  }
+
+  openLegion(): void {
+    this.legionOpen = true;
+    this.notify();
+  }
+
+  closeLegion(): void {
+    this.legionOpen = false;
+    this.notify();
+  }
+
   agentChatModel(id: string): AgentChatModel | null {
     const agents = this.agents;
     if (agents === null) {
@@ -1231,6 +1308,8 @@ export class AppModel implements ThreadHost {
     }
     this.agentPaneId = id;
     this.agentsOpen = false;
+    this.boardsOpen = false;
+    this.legionOpen = false;
     this.startAgentChat(model);
     this.notify();
   }
@@ -1857,8 +1936,12 @@ export class AppModel implements ThreadHost {
     try {
       if (text === null) {
         await api.cancelScheduledSend(id);
+        Reminders.cancelThreadSend(id).catch((e: Error) => {
+        });
       } else {
         await api.setScheduledSend(id, text, atMs);
+        Reminders.scheduleThreadSend(id, this.threadTitleFor(id), text, atMs).catch((e: Error) => {
+        });
       }
       return true;
     } catch (e) {
@@ -2388,6 +2471,10 @@ export class AppModel implements ThreadHost {
 
   async refreshNotificationStatus(): Promise<void> {
     const on = await LocalNotify.enabled();
+    if (on) {
+      KeepAlive.ensure().catch((e: Error) => {
+      });
+    }
     if (this.notificationsEnabled !== on) {
       this.notificationsEnabled = on;
       this.notify();
@@ -2398,6 +2485,10 @@ export class AppModel implements ThreadHost {
     LocalNotify.markAsked();
     const on = await LocalNotify.requestPermission();
     this.notificationsEnabled = on;
+    if (on) {
+      KeepAlive.ensure().catch((e: Error) => {
+      });
+    }
     this.notify();
   }
 

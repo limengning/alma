@@ -99,6 +99,12 @@ export class Backend {
   async del(path: string): Promise<HTTPResponse> {
     return this.request('DELETE', path, new Map<string, string>(), null);
   }
+
+  async patch(path: string, json: J): Promise<HTTPResponse> {
+    const h = new Map<string, string>();
+    h.set('content-type', 'application/json');
+    return this.request('PATCH', path, h, jsonBytes(json));
+  }
 }
 
 function toArrayBuffer(data: Uint8Array): ArrayBuffer {

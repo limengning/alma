@@ -73,6 +73,49 @@ The first parity wave adds:
 - Composer slash commands in the personal chat too: the computer's skills,
   saved prompts and plugin commands as a "/" list; swipe-left on a
   message to reply; recently deleted with restore and delete-for-good.
+- Tool results and messages carry their images: a tool call's
+  `result_images` (a screenshot a browser tool took) under the tool card,
+  the user's `images`, and the screenshots an assistant's words mention
+  (absolute paths ending in an image extension), each opened in the
+  lightbox; teammate items show "Message from @who" with the sender's
+  summary, and notice items their slash command.
+- The launch catalog: `/api/herdr/models` in the new-chat sheet — the
+  models the picked agent starts on (Default plus the list, with the
+  computer's problem text when its CLI cannot be asked), the thinking
+  levels the model takes, and the flags they pass to `agent.start`.
+- Workspace icons: the workspace's picture (`/api/herdr/workspace-icons`)
+  beside its name, with set-from-photo-library and reset in the
+  workspace's long-press menu (the desktop draws the small square PNG).
+- Boards (`/api/boards`): the list with column counts and needs-you, a
+  board with its columns as tabs, cards with live chat status and last
+  reply, add/move/delete, run, send-to-chat, open the card's chat, and
+  sync from agents (gather). A new board picks its name, agent and folder.
+- Legion (`/api/legion`): the operations in progress (status, needs-you,
+  members, open questions answered or skipped in place, pause/resume,
+  open the commander's chat) and the squads (deploy a new operation from
+  a task typed here), as on the phone in `AgentLegionView.kt`.
+- The herdr scheduled-send sheet carries Android's presets: 30 minutes,
+  1, 3 and 5 hours, beside the date/time pickers.
+- Chat layer parity: live translation, image annotation and the browser
+  picture-in-picture.
+  - Live translation cuts a finished reply into the desktop's markdown
+    blocks (a port of `LiveChunks`), skips blocks already in the target
+    language with the same script-counting detector, batches the rest to
+    `POST /api/translate/live` two at a time, and reads the languages from
+    the same `liveTranslation` settings the computer keeps. Original,
+    translation and bilingual modes, an on-demand translate button when
+    off, and the language pickers in the chat options sheet.
+  - Image annotation ("Annotate & Edit" in the image viewer): draw boxes,
+    circles, arrows and free strokes, each numbered and labelled, flatten
+    marks and numbers onto the picture at full resolution on an
+    `OffscreenCanvas`, and send it with the machine-readable
+    `alma-image-edit` card inside a system reminder, as the desktop
+    annotator does.
+  - Browser picture-in-picture: while the agent works in the computer's
+    sidebar browser (`/ws/iab/<thread>`), a draggable thumbnail over the
+    chat shows the pushed JPEG frames; tapping it opens the page full
+    screen with tap and scroll sent back over the socket, an address bar
+    to navigate, and the frame flow-controlled with `frame_ack`.
 
 The API fields and endpoints mirror Android and `alma-server`:
 `PUT/DELETE /api/threads/:id/scheduled-send`,
@@ -103,18 +146,21 @@ are not counted as missing parity in the current wave.
 Agents/herdr now has its first usable surface. It is not full parity yet.
 Remaining phases are:
 
-1. Dock: file uploads are single-shot small files; tool views beyond the
-   per-tool blocks (images in results, per-tool cards) still to port;
-   todos stay read-only. Boards, fleet/legion surfaces, launch catalog
-   model picking, workspace icons, and herdr scheduled-send presets synced
-   with the desktop remain. Step summaries show only when the computer's
+1. Dock: file uploads are single-shot small files. Boards' drag-to-move
+   stays a menu for now, and board settings, attachments and issue sync
+   remain desktop-only. Step summaries show only when the computer's
    tool model writes them.
 2. Find has no in-text match marks beyond highlight; agy key-approval
-   panels fall to the numbered-option path.
+   panels fall to the numbered-option path; the legion's hex battle map
+   stays on the computer (the phone shows status and answers).
 3. Organization: pins show no pin marker on rows yet; groups render as
    chips, not sections.
-4. Chat: live translation, image annotation and PIP surfaces remain.
-5. Composer references (@-mentions) remain.
+4. Chat: live translation, image annotation and PIP surfaces are done;
+   find has no in-text match marks beyond highlight, agy key-approval
+   panels fall to the numbered-option path, and results-in-tool-views
+   (images inside tool output) remain.
+5. Composer references (@-mentions) are done for picking and sending;
+   kind filtering and pinned references remain.
 
 ## Validation limit
 

@@ -1,9 +1,12 @@
 import { AppModel } from '../core/AppModel';
 import { AgentChatModel, HerdrChatItem, HerdrChatKind, HerdrChatTool, HerdrChatTurn, HerdrPaneSettings, HerdrRewindInfo, HerdrRewindPoint, HerdrTodo } from '../core/herdr/HerdrModel';
 import { HerdrPane, HerdrStatus, HerdrStatusUtil } from '../core/herdr/HerdrModels';
+import { herdrImagePaths, herdrMediaUrl } from '../core/herdr/Media';
 import { J } from '../core/Json';
 import { PendingPrompt, PromptOption } from '../core/herdr/Prompt';
 import { replyOffers } from '../core/ReplyOffers';
+import { Reminders } from '../core/Reminders';
+import { RemoteImage } from './RemoteImage';
 import { Palette, Theme } from './Theme';
 import { AgentDockView } from './AgentDockView';
 import { RailMark, TurnRail } from './TurnRail';
@@ -215,6 +218,15 @@ export struct AgentPaneView {
       return item.tool.summary ?? item.tool.name;
     }
     return '';
+  }
+
+  /** A teammate item's one-line header: "Message from @who" + its summary
+   *  or the text's first line, as Android's TeammateView reads. */
+  private teammateHeader(item: HerdrChatItem): string {
+    const preview = (item.summary ?? '').trim();
+    const line = preview.length > 0 ? preview : (item.text ?? '').trim().split('\n')[0] ?? '';
+    const who = item.from ?? '?';
+    return 'Message from @' + who + (line.length > 0 ? ' · ' + line : '');
   }
 
   private rowKey(item: HerdrChatItem): string {
@@ -1037,9 +1049,12 @@ export struct AgentPaneView {
       return;
     }
     this.schedNote = '';
-    agents.setScheduledSend(this.paneId, text, this.schedAt).then(() => {
+    const at = this.schedAt;
+    agents.setScheduledSend(this.paneId, text, at).then(() => {
       this.schedOpen = false;
       this.draft = '';
+      Reminders.schedulePaneSend(this.paneId, this.title(), text, at).catch((e: Error) => {
+      });
       this.fetchSched();
     }).catch((e: Error) => {
       this.schedNote = e.message;
@@ -1063,6 +1078,8 @@ export struct AgentPaneView {
     });
     Promise.all([agents.cancelScheduledSend(this.paneId), sent]).then(() => {
       this.busy = false;
+      Reminders.cancelPaneSend(this.paneId).catch((e: Error) => {
+      });
       this.fetchSched();
       this.tick = this.app.tick;
     }).catch((e: Error) => {
@@ -1076,6 +1093,8 @@ export struct AgentPaneView {
       return;
     }
     agents.cancelScheduledSend(this.paneId).then(() => {
+      Reminders.cancelPaneSend(this.paneId).catch((e: Error) => {
+      });
       this.fetchSched();
     }).catch((e: Error) => {
     });
@@ -1090,6 +1109,8 @@ export struct AgentPaneView {
     this.resumeNote = '';
     agents.scheduleResume(this.paneId, at, null).then(() => {
       this.menuOpen = false;
+      Reminders.schedulePaneWake(this.paneId, this.title(), at).catch((e: Error) => {
+      });
     }).catch((e: Error) => {
       this.resumeNote = e.message;
     });
@@ -1424,9 +1445,58 @@ export struct AgentPaneView {
     return rows;
   }
 
+  /** The images the item shows under its text: the ones it carries, plus
+   *  the screenshots its words mention (HerdrMedia.imagePaths). */
+  private itemImages(item: HerdrChatItem): string[] {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    const push = (ref: string): void => {
+      if (ref.length === 0 || seen.has(ref)) {
+        return;
+      }
+      seen.add(ref);
+      out.push(herdrMediaUrl(ref));
+    };
+    if (item.kind === HerdrChatKind.User) {
+      for (const img of item.images) {
+        push(img);
+      }
+    }
+    if (item.kind === HerdrChatKind.User || item.kind === HerdrChatKind.Assistant) {
+      for (const p of herdrImagePaths(item.text ?? '')) {
+        push(p);
+      }
+    }
+    return out;
+  }
+
+  /** A tool result's own images (a screenshot a browser tool took). */
+  private toolImages(tool: HerdrChatTool): string[] {
+    const out: string[] = [];
+    for (const img of tool.resultImages) {
+      out.push(herdrMediaUrl(img));
+    }
+    return out;
+  }
+
 @Builder
   ItemBubble(item: HerdrChatItem) {
         Column() {
+          if (item.kind === HerdrChatKind.Teammate && (item.from ?? '').length > 0) {
+            Text(this.teammateHeader(item))
+              .fontSize(12)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.p().primary)
+              .width('100%')
+              .margin({ bottom: 3 })
+          }
+          if (item.kind === HerdrChatKind.Notice && (item.command ?? '').length > 0) {
+            Text('/' + (item.command ?? ''))
+              .fontSize(12)
+              .fontColor(this.p().mutedForeground)
+              .width('100%')
+              .margin({ bottom: 3 })
+          }
           if (this.findOpen && this.findQuery.trim().length > 0) {
             Text() {
               ForEach(this.itemSpans(item), (span: RowSpan) => {
@@ -1443,6 +1513,18 @@ export struct AgentPaneView {
               .fontSize(14)
               .fontColor(this.textColor(item.kind))
               .width('100%')
+          }
+          if (this.itemImages(item).length > 0) {
+            Row({ space: 6 }) {
+              ForEach(this.itemImages(item), (url: string) => {
+                RemoteImage({ url: url, maxHeight: 160, maxWidth: 220, radius: 10,
+                  onOpen: (u: string) => {
+                    this.app.openLightbox(u);
+                  } })
+              }, (url: string) => url)
+            }
+            .width('100%')
+            .margin({ top: 6 })
           }
           if (item.tool !== null && this.toolCommand(item.tool) !== null) {
             Text(this.toolCommand(item.tool) ?? '')
@@ -1484,6 +1566,18 @@ export struct AgentPaneView {
               .padding(7)
               .backgroundColor(this.p().codeBlock)
               .borderRadius(8)
+          }
+          if (item.tool !== null && this.toolImages(item.tool).length > 0) {
+            Row({ space: 6 }) {
+              ForEach(this.toolImages(item.tool), (url: string) => {
+                RemoteImage({ url: url, maxHeight: 150, maxWidth: 200, radius: 10,
+                  onOpen: (u: string) => {
+                    this.app.openLightbox(u);
+                  } })
+              }, (url: string) => url)
+            }
+            .width('100%')
+            .margin({ top: 6 })
           }
           if (item.tool !== null) {
             Row() {
@@ -2149,6 +2243,8 @@ export struct AgentPaneView {
                   }
                   agents.cancelResume(this.paneId).then(() => {
                     this.menuOpen = false;
+                    Reminders.cancelPaneWake(this.paneId).catch((e: Error) => {
+                    });
                   }).catch((e: Error) => {
                     this.resumeNote = e.message;
                   });
@@ -2192,6 +2288,15 @@ export struct AgentPaneView {
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
                 .width('100%')
               Row({ space: 6 }) {
+                Button('In 30m')
+                  .fontSize(12)
+                  .fontColor(this.p().foreground)
+                  .backgroundColor(this.p().secondary)
+                  .height(32)
+                  .layoutWeight(1)
+                  .onClick(() => {
+                    this.schedPreset(30);
+                  })
                 Button('In 1h')
                   .fontSize(12)
                   .fontColor(this.p().foreground)
@@ -2201,6 +2306,9 @@ export struct AgentPaneView {
                   .onClick(() => {
                     this.schedPreset(60);
                   })
+              }
+              .width('100%')
+              Row({ space: 6 }) {
                 Button('In 3h')
                   .fontSize(12)
                   .fontColor(this.p().foreground)
@@ -2209,6 +2317,15 @@ export struct AgentPaneView {
                   .layoutWeight(1)
                   .onClick(() => {
                     this.schedPreset(180);
+                  })
+                Button('In 5h')
+                  .fontSize(12)
+                  .fontColor(this.p().foreground)
+                  .backgroundColor(this.p().secondary)
+                  .height(32)
+                  .layoutWeight(1)
+                  .onClick(() => {
+                    this.schedPreset(300);
                   })
                 Button('Pick…')
                   .fontSize(12)

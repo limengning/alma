@@ -1,4 +1,5 @@
 import { AppModel } from '../core/AppModel';
+import { Attachments } from '../core/Attachments';
 import { HerdrModel } from '../core/herdr/HerdrModel';
 import {
   HerdrPane,
@@ -10,12 +11,22 @@ import {
 } from '../core/herdr/HerdrModels';
 import { randomUuid } from '../core/Bytes';
 import { J } from '../core/Json';
+import { RemoteImage } from './RemoteImage';
 import { Palette, Theme } from './Theme';
 
 class ArchiveRow {
   id: string = '';
   title: string = '';
   when: number = 0;
+}
+
+/** One model the agent can start on, from `/api/herdr/models`. */
+class LaunchModelRow {
+  id: string = '';
+  title: string = '';
+  group: string = '';
+  efforts: string[] = [];
+  defaultEffort: string = '';
 }
 
 @Component
@@ -51,6 +62,18 @@ export struct AgentsHomeView {
   @State launchWorktree: boolean = false;
   @State launchArgs: string = '';
   @State launchPerm: string = '';
+  @State launchModels: LaunchModelRow[] = [];
+  @State launchEfforts: string[] = [];
+  @State launchModel: string = '';
+  @State launchEffort: string = '';
+  @State launchModelsNote: string = '';
+  @State iconMap: Map<string, string> = new Map<string, string>();
+  @State customIconIds: string[] = [];
+  @State wsMenuFor: string = '';
+  @State iconBusy: boolean = false;
+  private launchModelArgs: string[] | null = null;
+  private launchEffortArgs: string[] | null = null;
+  private launchCatalogAgent: string = '';
 
   aboutToAppear(): void {
     this.listener = () => {
@@ -71,6 +94,7 @@ export struct AgentsHomeView {
       return;
     }
     this.metaFetched = true;
+    this.fetchIcons();
     agents.groups().then((json) => {
       const map: Map<string, J> = new Map<string, J>();
       const groups = json === null ? null : json.get('groups');
@@ -329,14 +353,235 @@ export struct AgentsHomeView {
           }
         }
         this.launchAgents = kinds;
-        this.launchAgent = kinds.length > 0 ? kinds[0] : '';
+        if (this.launchAgent.length === 0 && kinds.length > 0) {
+          this.launchAgent = kinds[0];
+        }
+        this.fetchLaunchModels();
       }).catch((e: Error) => {
       });
     }
+    this.fetchLaunchModels();
     if (this.launchWorkspace.length === 0) {
       const workspaces = this.snapshot().workspaces;
       this.launchWorkspace = workspaces.length > 0 ? workspaces[0].id : '';
     }
+  }
+
+  /** The picked agent's model catalog (`/api/herdr/models`), with the
+   *  flags that start it on each and what its config starts on. */
+  private fetchLaunchModels(): void {
+    const agents = this.agents();
+    if (agents === null || this.launchAgent.length === 0) {
+      return;
+    }
+    if (this.launchCatalogAgent === this.launchAgent && this.launchModels.length > 0) {
+      return;
+    }
+    const workspace = this.workspaceOf(this.launchWorkspace);
+    const cwd = workspace === null ? '' : (workspace.folder ?? '');
+    this.launchCatalogAgent = this.launchAgent;
+    this.launchModels = [];
+    this.launchEfforts = [];
+    this.launchModel = '';
+    this.launchEffort = '';
+    this.launchModelsNote = '';
+    agents.launchModels(this.launchAgent, cwd).then((json) => {
+      if (json === null || !json.isObj()) {
+        return;
+      }
+      const rows: LaunchModelRow[] = [];
+      const list = json.arr('models');
+      if (list !== null) {
+        for (const m of list) {
+          const id = m.str('id');
+          if (id === null || id.length === 0) {
+            continue;
+          }
+          const row = new LaunchModelRow();
+          row.id = id;
+          row.title = m.str('label') ?? id;
+          row.group = m.str('group') ?? '';
+          const mefforts = m.arr('efforts');
+          if (mefforts !== null) {
+            for (const e of mefforts) {
+              const t = e.asString();
+              if (t !== null) {
+                row.efforts.push(t);
+              }
+            }
+          }
+          row.defaultEffort = m.str('defaultEffort') ?? '';
+          rows.push(row);
+        }
+      }
+      const effortList: string[] = [];
+      const efforts = json.arr('efforts');
+      if (efforts !== null) {
+        for (const e of efforts) {
+          const t = e.asString();
+          if (t !== null) {
+            effortList.push(t);
+          }
+        }
+      }
+      const launch = json.get('launch');
+      if (launch !== null && launch.isObj()) {
+        const lm = launch.arr('model');
+        const le = launch.arr('effort');
+        this.launchModelArgs = lm === null ? null : lm.map((x: J): string => x.asString() ?? '');
+        this.launchEffortArgs = le === null ? null : le.map((x: J): string => x.asString() ?? '');
+      } else {
+        this.launchModelArgs = null;
+        this.launchEffortArgs = null;
+      }
+      this.launchModels = rows;
+      this.launchEfforts = effortList;
+      const problem = json.get('problem');
+      if (problem !== null && problem.isObj()) {
+        const code = problem.str('code') ?? '';
+        const command = problem.str('command') ?? '';
+        if (code === 'missing') {
+          this.launchModelsNote = '"' + command.split(' ')[0] + "\" isn't installed there";
+        } else if (code === 'timeout') {
+          this.launchModelsNote = '"' + command + '" took too long';
+        } else if (code === 'empty') {
+          this.launchModelsNote = '"' + command + '" listed no models';
+        }
+      }
+    }).catch((e: Error) => {
+    });
+  }
+
+  private workspaceOf(id: string): HerdrWorkspace | null {
+    const workspaces = this.snapshot().workspaces;
+    for (const w of workspaces) {
+      if (w.id === id) {
+        return w;
+      }
+    }
+    return null;
+  }
+
+  /** The icons a workspace's card shows (`/api/herdr/workspace-icons`). */
+  private fetchIcons(): void {
+    const agents = this.agents();
+    if (agents === null) {
+      return;
+    }
+    agents.workspaceIcons().then((json) => {
+      const map: Map<string, string> = new Map<string, string>();
+      const icons = json === null ? null : json.get('icons');
+      const fields = icons === null ? null : icons.asObject();
+      if (fields !== null) {
+        fields.forEach((value: J, key: string) => {
+          const url = value.asString();
+          if (url !== null && url.length > 0) {
+            map.set(key, url);
+          }
+        });
+      }
+      this.iconMap = map;
+      const custom: string[] = [];
+      const list = json === null ? null : json.arr('custom');
+      if (list !== null) {
+        for (const item of list) {
+          const id = item.asString();
+          if (id !== null) {
+            custom.push(id);
+          }
+        }
+      }
+      this.customIconIds = custom;
+    }).catch((e: Error) => {
+    });
+  }
+
+  private iconOf(workspaceId: string): string {
+    return this.iconMap.get(workspaceId) ?? '';
+  }
+
+  private wsMenuTitle(): string {
+    const w = this.snapshot().workspace(this.wsMenuFor);
+    return w === null ? this.wsMenuFor : this.workspaceTitle(w);
+  }
+
+  private isCustomIcon(workspaceId: string): boolean {
+    return this.customIconIds.includes(workspaceId);
+  }
+
+  /** A photo picked from the library becomes the workspace's own icon. */
+  private pickWorkspaceIcon(workspaceId: string): void {
+    const agents = this.agents();
+    if (agents === null || this.iconBusy) {
+      return;
+    }
+    this.iconBusy = true;
+    Attachments.pickPhotos(0).then((result) => {
+      const file = result.files.length > 0 ? result.files[0] : null;
+      if (file === null) {
+        this.iconBusy = false;
+        return;
+      }
+      return agents.setWorkspaceIcon(workspaceId, file.dataURL).then(() => {
+        this.iconBusy = false;
+        this.wsMenuFor = '';
+        this.launchCatalogAgent = '';
+        this.fetchIcons();
+      }).catch((e: Error) => {
+        this.iconBusy = false;
+        this.wsMenuFor = '';
+      });
+    }).catch((e: Error) => {
+      this.iconBusy = false;
+    });
+  }
+
+  private resetWorkspaceIcon(workspaceId: string): void {
+    const agents = this.agents();
+    if (agents === null || this.iconBusy) {
+      return;
+    }
+    this.iconBusy = true;
+    agents.setWorkspaceIcon(workspaceId, null).then(() => {
+      this.iconBusy = false;
+      this.wsMenuFor = '';
+      this.fetchIcons();
+    }).catch((e: Error) => {
+      this.iconBusy = false;
+      this.wsMenuFor = '';
+    });
+  }
+
+  /** The model's levels: its own where it takes some, else the agent's. */
+  private modelEfforts(id: string): string[] {
+    for (const m of this.launchModels) {
+      if (m.id === id) {
+        return m.efforts.length > 0 ? m.efforts : this.launchEfforts;
+      }
+    }
+    return this.launchEfforts;
+  }
+
+  /** The flags the picked model and level start the agent with, after
+   *  the computer's own (AgentLaunch.args). */
+  private modelLaunchArgs(): J[] {
+    const out: J[] = [];
+    const m = this.launchModel;
+    if (m.length > 0 && this.launchModelArgs !== null) {
+      for (const flag of this.launchModelArgs) {
+        out.push(J.vStr(flag.replace('{model}', m)));
+      }
+    }
+    const e = this.launchEffort;
+    if (e.length > 0 && this.launchEffortArgs !== null) {
+      const levels = this.modelEfforts(m);
+      if (levels.length === 0 || levels.includes(e)) {
+        for (const flag of this.launchEffortArgs) {
+          out.push(J.vStr(flag.replace('{effort}', e)));
+        }
+      }
+    }
+    return out;
   }
 
   private launch(): void {
@@ -389,6 +634,15 @@ export struct AgentsHomeView {
         }
       }
       body.set('args', J.vArr(list));
+    }
+    const modelArgs = this.modelLaunchArgs();
+    if (modelArgs.length > 0) {
+      const list = body.get('args');
+      const existing: J[] = list !== null && list !== undefined && list.isArr() ? list.asArray() ?? [] : [];
+      for (const flag of modelArgs) {
+        existing.push(flag);
+      }
+      body.set('args', J.vArr(existing));
     }
     agents.launch(J.vObj(body)).then((json) => {
       this.launchBusy = false;
@@ -600,16 +854,6 @@ export struct AgentsHomeView {
           }
           .alignItems(HorizontalAlign.Start)
           .layoutWeight(1)
-          Button('Past')
-            .fontSize(12)
-            .fontColor(this.p().foreground)
-            .backgroundColor(this.p().secondary)
-            .height(32)
-            .borderRadius(16)
-            .padding({ left: 10, right: 10 })
-            .onClick(() => {
-              this.openArchives();
-            })
           Button('New')
             .fontSize(12)
             .fontWeight(FontWeight.Medium)
@@ -626,6 +870,43 @@ export struct AgentsHomeView {
         .width('100%')
         .alignItems(VerticalAlign.Center)
         .padding({ left: 16, right: 16, top: 16, bottom: 8 })
+
+        Row({ space: 6 }) {
+          Button('Boards')
+            .fontSize(12)
+            .fontColor(this.p().foreground)
+            .backgroundColor(this.p().secondary)
+            .height(30)
+            .borderRadius(15)
+            .padding({ left: 10, right: 10 })
+            .onClick(() => {
+              this.app.openBoards();
+            })
+          Button('Legion')
+            .fontSize(12)
+            .fontColor(this.p().foreground)
+            .backgroundColor(this.p().secondary)
+            .height(30)
+            .borderRadius(15)
+            .padding({ left: 10, right: 10 })
+            .onClick(() => {
+              this.app.openLegion();
+            })
+          Button('Past')
+            .fontSize(12)
+            .fontColor(this.p().foreground)
+            .backgroundColor(this.p().secondary)
+            .height(30)
+            .borderRadius(15)
+            .padding({ left: 10, right: 10 })
+            .onClick(() => {
+              this.openArchives();
+            })
+          Column()
+            .layoutWeight(1)
+        }
+        .width('100%')
+        .padding({ left: 16, right: 16, bottom: 8 })
 
         TextInput({ text: this.query, placeholder: 'Search agents' })
           .width('100%')
@@ -706,12 +987,26 @@ export struct AgentsHomeView {
               .padding({ left: 16, top: 8, bottom: 6 })
             ForEach(this.workspaces(), (workspace: HerdrWorkspace) => {
               Column() {
-                Text(this.workspaceTitle(workspace))
-                  .fontSize(14)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(this.p().foreground2)
-                  .width('100%')
-                  .padding({ left: 16, right: 16, top: 6, bottom: 4 })
+                Row({ space: 8 }) {
+                  if (this.iconOf(workspace.id).length > 0) {
+                    RemoteImage({ url: this.iconOf(workspace.id), maxHeight: 26, maxWidth: 26, radius: 7,
+                      onOpen: (u: string) => {
+                      } })
+                  }
+                  Text(this.workspaceTitle(workspace))
+                    .fontSize(14)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.p().foreground2)
+                    .layoutWeight(1)
+                    .maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                }
+                .width('100%')
+                .padding({ left: 16, right: 16, top: 6, bottom: 4 })
+                .gesture(LongPressGesture({ duration: 450 })
+                  .onAction(() => {
+                    this.wsMenuFor = workspace.id;
+                  }))
                 ForEach(this.tabsFor(workspace), (tab: HerdrTab) => {
                   Button() {
                     Row() {
@@ -1019,6 +1314,7 @@ export struct AgentsHomeView {
                   .margin({ right: 6, bottom: 6 })
                   .onClick(() => {
                     this.launchAgent = agent;
+                    this.fetchLaunchModels();
                   })
               }, (agent: string) => agent)
             }
@@ -1044,6 +1340,60 @@ export struct AgentsHomeView {
               }, (workspace: HerdrWorkspace) => workspace.id)
             }
             .width('100%')
+          }
+          if (this.launchModels.length > 0 || this.launchModelsNote.length > 0) {
+            Text('Model')
+              .fontSize(11)
+              .fontColor(this.p().mutedForeground)
+            Flex({ wrap: FlexWrap.Wrap }) {
+              Button('Default')
+                .fontSize(12)
+                .fontColor(this.launchModel.length === 0 ? this.p().primaryForeground : this.p().foreground)
+                .backgroundColor(this.launchModel.length === 0 ? this.p().primary : this.p().secondary)
+                .height(30)
+                .margin({ right: 6, bottom: 6 })
+                .onClick(() => {
+                  this.launchModel = '';
+                  this.launchEffort = '';
+                })
+              ForEach(this.launchModels, (m: LaunchModelRow) => {
+                Button(m.title)
+                  .fontSize(12)
+                  .fontColor(this.launchModel === m.id ? this.p().primaryForeground : this.p().foreground)
+                  .backgroundColor(this.launchModel === m.id ? this.p().primary : this.p().secondary)
+                  .height(30)
+                  .margin({ right: 6, bottom: 6 })
+                  .onClick(() => {
+                    this.launchModel = m.id;
+                    const levels = this.modelEfforts(m.id);
+                    if (this.launchEffort.length > 0 && !levels.includes(this.launchEffort)) {
+                      this.launchEffort = '';
+                    }
+                  })
+              }, (m: LaunchModelRow) => m.id)
+            }
+            .width('100%')
+            if (this.launchModel.length > 0 && this.modelEfforts(this.launchModel).length > 0) {
+              Flex({ wrap: FlexWrap.Wrap }) {
+                ForEach(this.modelEfforts(this.launchModel), (e: string) => {
+                  Button(e)
+                    .fontSize(11)
+                    .fontColor(this.launchEffort === e ? this.p().primaryForeground : this.p().foreground)
+                    .backgroundColor(this.launchEffort === e ? this.p().primary : this.p().secondary)
+                    .height(26)
+                    .margin({ right: 6, bottom: 6 })
+                    .onClick(() => {
+                      this.launchEffort = this.launchEffort === e ? '' : e;
+                    })
+                }, (e: string) => e)
+              }
+              .width('100%')
+            }
+            if (this.launchModelsNote.length > 0) {
+              Text(this.launchModelsNote)
+                .fontSize(11)
+                .fontColor(this.p().mutedForeground)
+            }
           }
           Row({ space: 6 }) {
             Button('Worktree')
@@ -1307,6 +1657,61 @@ export struct AgentsHomeView {
             .width('100%')
             .onClick(() => {
               this.laterOpenFor = '';
+            })
+        }
+        .alignItems(HorizontalAlign.Start)
+        .width('78%')
+        .padding(16)
+        .backgroundColor(this.p().popover)
+        .borderRadius(18)
+        .border({ width: 0.5, color: this.p().border })
+        .shadow({ radius: 18, color: '#33000000', offsetY: 6 })
+      }
+
+      // A workspace's own icon: pick a picture, or go back to the logo found.
+      if (this.wsMenuFor.length > 0) {
+        Column({ space: 8 }) {
+          Text(this.wsMenuTitle())
+            .fontSize(14)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.p().foreground)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+          if (this.iconOf(this.wsMenuFor).length > 0) {
+            RemoteImage({ url: this.iconOf(this.wsMenuFor), maxHeight: 72, maxWidth: 72, radius: 16,
+              onOpen: (u: string) => {
+              } })
+          }
+          Button('Set icon…')
+            .fontSize(12)
+            .fontColor(this.iconBusy ? this.p().mutedForeground : this.p().foreground)
+            .backgroundColor(this.p().secondary)
+            .height(34)
+            .width('100%')
+            .enabled(!this.iconBusy)
+            .onClick(() => {
+              this.pickWorkspaceIcon(this.wsMenuFor);
+            })
+          if (this.isCustomIcon(this.wsMenuFor)) {
+            Button('Reset icon')
+              .fontSize(12)
+              .fontColor(this.p().destructive)
+              .backgroundColor(this.p().secondary)
+              .height(34)
+              .width('100%')
+              .enabled(!this.iconBusy)
+              .onClick(() => {
+                this.resetWorkspaceIcon(this.wsMenuFor);
+              })
+          }
+          Button('Cancel')
+            .fontSize(12)
+            .fontColor(this.p().mutedForeground)
+            .backgroundColor(Color.Transparent)
+            .height(30)
+            .width('100%')
+            .onClick(() => {
+              this.wsMenuFor = '';
             })
         }
         .alignItems(HorizontalAlign.Start)

@@ -872,6 +872,34 @@ export class AlmaAPI {
     return arr;
   }
 
+  /** The reference kinds an "@" picker offers (`/api/refs/kinds`), in
+   *  picker order. Empty from an older computer. */
+  async referenceKinds(): Promise<J[]> {
+    const r = await this.backend.get('/api/refs/kinds');
+    if (r.status === 404) {
+      return [];
+    }
+    const json = this.check(r).json();
+    const arr = json === null ? null : json.arr('kinds');
+    return arr ?? [];
+  }
+
+  /** What an "@" query matches (`/api/refs/search`): results grouped by
+   *  kind, each a `{ kind, label, sublabel?, uri }`. */
+  async referenceSearch(query: string, kinds: string[]): Promise<J[]> {
+    let path = '/api/refs/search?q=' + encodeURIComponent(query);
+    if (kinds.length > 0) {
+      path += '&kinds=' + encodeURIComponent(kinds.join(','));
+    }
+    const r = await this.backend.get(path);
+    if (r.status === 404) {
+      return [];
+    }
+    const json = this.check(r).json();
+    const arr = json === null ? null : json.arr('results');
+    return arr ?? [];
+  }
+
   /** The saved prompts a "/" menu lists for what is typed after it. */
   async prompts(): Promise<J[] | null> {
     const r = await this.backend.get('/api/prompts');
