@@ -1,5 +1,6 @@
 import { AppModel } from '../core/AppModel';
 import { Attachments } from '../core/Attachments';
+import { AgentChatModel, HerdrChatKind } from '../core/herdr/HerdrModel';
 import { J } from '../core/Json';
 import { Palette, Theme } from './Theme';
 
@@ -14,6 +15,15 @@ class GitRow {
   path: string = '';
   staged: boolean = false;
   letter: string = '';
+}
+
+class ChangeRow {
+  path: string = '';
+  added: number = 0;
+  removed: number = 0;
+  newFile: boolean = false;
+  oldText: string = '';
+  newText: string = '';
 }
 
 class SpanSpec {
@@ -46,9 +56,12 @@ export struct AgentDockView {
   @State diffStaged: boolean = false;
   @State diffText: string = '';
   @State diffBusy: boolean = false;
+  @State diffIsChange: boolean = false;
+  @State diffChange: ChangeRow | null = null;
   @State commitMsg: string = '';
   @State gitBusy: boolean = false;
   @State gitNote: string = '';
+  @State changeRows: ChangeRow[] = [];
   // terminal
   @State screenText: string = '';
   @State screenBusy: boolean = false;
@@ -61,6 +74,93 @@ export struct AgentDockView {
 
   onModeChanged(): void {
     this.load();
+  }
+
+  private chat(): AgentChatModel | null {
+    return this.tick >= 0 ? this.app.agentChatModel(this.paneId) : null;
+  }
+
+  /** The files the agent wrote or edited in this chat, as the transcript's
+   *  Write/Edit calls record them, with their +/- counts. */
+  private loadChanges(): void {
+    const chat = this.chat();
+    const rows: ChangeRow[] = [];
+    if (chat === null) {
+      this.changeRows = rows;
+      return;
+    }
+    const byPath: Map<string, ChangeRow> = new Map<string, ChangeRow>();
+    for (const item of chat.items) {
+      if (item.kind !== HerdrChatKind.Tool || item.tool === null || item.tool.input === null ||
+        !item.tool.input!.isObj()) {
+        continue;
+      }
+      if (item.tool.name !== 'Write' && item.tool.name !== 'Edit' && item.tool.name !== 'MultiEdit') {
+        continue;
+      }
+      const input = item.tool.input as J;
+      const path = input.str('file_path') ?? input.str('notebook_path') ?? '';
+      if (path.length === 0) {
+        continue;
+      }
+      let oldText = '';
+      let newText = '';
+      let newFile = false;
+      const oldString = input.str('old_string');
+      const newString = input.str('new_string');
+      const content = input.str('content');
+      if (oldString !== null || newString !== null) {
+        oldText = oldString ?? '';
+        newText = newString ?? '';
+      } else if (content !== null) {
+        newText = content;
+        newFile = true;
+      } else {
+        continue;
+      }
+      const added = newText.length === 0 ? 0 : newText.split('\n').length;
+      const removed = oldText.length === 0 ? 0 : oldText.split('\n').length;
+      const known = byPath.get(path);
+      if (known !== undefined) {
+        known.added += added;
+        known.removed += removed;
+        known.oldText = oldText.length > 0 ? oldText : known.oldText;
+        known.newText = newText.length > 0 ? newText : known.newText;
+        known.newFile = known.newFile && oldText.length === 0;
+      } else {
+        const row = new ChangeRow();
+        row.path = path;
+        row.added = added;
+        row.removed = removed;
+        row.newFile = newFile;
+        row.oldText = oldText;
+        row.newText = newText;
+        byPath.set(path, row);
+        rows.push(row);
+      }
+    }
+    this.changeRows = rows;
+  }
+
+  private changeSpans(row: ChangeRow): SpanSpec[] {
+    const out: SpanSpec[] = [];
+    const push = (text: string, kind: string): void => {
+      const lines = text.split('\n');
+      const cap = Math.min(lines.length, 400);
+      for (let i = 0; i < cap; i++) {
+        const spec = new SpanSpec();
+        spec.text = lines[i].length === 0 ? ' ' : lines[i];
+        spec.kind = kind;
+        out.push(spec);
+      }
+    };
+    if (row.oldText.length > 0) {
+      push(row.oldText, 'del');
+    }
+    if (row.newText.length > 0) {
+      push(row.newText, 'add');
+    }
+    return out;
   }
 
   private p(): Palette {
@@ -76,9 +176,29 @@ export struct AgentDockView {
       this.loadFiles();
     } else if (this.mode === 'changes') {
       this.loadGit();
+    } else if (this.mode === 'changed-files') {
+      this.loadChanges();
+    } else if (this.mode === 'outputs') {
+      this.loadChanges();
+      this.ensureRoot();
     } else {
       this.loadScreen();
     }
+  }
+
+  /** The pane's folder root, fetched once for viewers that need it. */
+  private ensureRoot(): void {
+    if (this.root.length > 0) {
+      return;
+    }
+    const agents = this.agents();
+    if (agents === null) {
+      return;
+    }
+    agents.paneFiles(this.paneId, '').then((json) => {
+      this.root = json === null ? '' : (json.str('root') ?? '');
+    }).catch((e: Error) => {
+    });
   }
 
   private loadFiles(): void {
@@ -439,6 +559,32 @@ export struct AgentDockView {
     });
   }
 
+  /** Opens one of the agent's outputs: its content through the file
+   *  viewer, resolving absolute paths against the pane's folder. */
+  private openOutput(row: ChangeRow): void {
+    const agents = this.agents();
+    if (agents === null || this.fileBusy) {
+      return;
+    }
+    let path = row.path.replace(/\\/g, '/');
+    const root = this.root.replace(/\\/g, '/');
+    if (root.length > 0 && path.toLowerCase().startsWith(root.toLowerCase() + '/')) {
+      path = path.substring(root.length + 1);
+    }
+    this.fileBusy = true;
+    agents.paneFileContent(this.paneId, path).then((json) => {
+      this.fileBusy = false;
+      if (json !== null && json.isObj()) {
+        this.fileOpen = row.path;
+        this.fileContent = json.str('content') ?? '';
+        this.fileTruncated = json.bool('truncated') ?? false;
+      }
+    }).catch((e: Error) => {
+      this.fileBusy = false;
+      this.note = e.message;
+    });
+  }
+
   private open(row: FileRow): void {
     if (row.dir) {
       this.dir = row.path;
@@ -482,6 +628,9 @@ export struct AgentDockView {
 
   /** A diff's lines, each marked for its color: adds green, removals red. */
   private diffSpans(): SpanSpec[] {
+    if (this.diffIsChange && this.diffChange !== null) {
+      return this.changeSpans(this.diffChange);
+    }
     const out: SpanSpec[] = [];
     const lines = this.diffText.split('\n');
     const cap = Math.min(lines.length, 400);
@@ -537,7 +686,8 @@ export struct AgentDockView {
       Row() {
         Text(this.mode === 'files' ? this.crumb() :
           this.mode === 'changes' ? (this.git === null ? 'Changes' :
-            (this.git!.str('branch') ?? 'Changes')) : 'Screen')
+            (this.git!.str('branch') ?? 'Changes')) :
+          this.mode === 'changed-files' ? 'Changes' : 'Screen')
           .fontSize(12)
           .fontColor(this.p().mutedForeground)
           .maxLines(1)
@@ -640,6 +790,93 @@ export struct AgentDockView {
           }
           .width('100%')
           .padding({ left: 16, right: 16, bottom: 16 })
+        }
+        .layoutWeight(1)
+        .scrollBar(BarState.Auto)
+      } else if (this.mode === 'changed-files') {
+        Scroll() {
+          Column() {
+            if (this.changeRows.length === 0) {
+              Text('Files the agent writes or edits in this chat will show up here.')
+                .fontSize(12)
+                .fontColor(this.p().mutedForeground)
+                .width('100%')
+                .padding(16)
+            }
+            ForEach(this.changeRows, (row: ChangeRow) => {
+              Row() {
+                Text(row.path)
+                  .fontSize(12)
+                  .fontColor(this.p().foreground)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .layoutWeight(1)
+                if (row.added > 0) {
+                  Text('+' + String(row.added))
+                    .fontSize(11)
+                    .fontColor(this.p().statusDone)
+                    .margin({ left: 6 })
+                }
+                if (row.removed > 0) {
+                  Text('−' + String(row.removed))
+                    .fontSize(11)
+                    .fontColor(this.p().destructive)
+                    .margin({ left: 4 })
+                }
+              }
+              .width('100%')
+              .padding({ left: 16, right: 16, top: 9, bottom: 9 })
+              .backgroundColor(this.p().card)
+              .borderRadius(10)
+              .margin({ bottom: 2, left: 12, right: 12 })
+              .onClick(() => {
+                this.diffOpen = row.path;
+                this.diffIsChange = true;
+                this.diffChange = row;
+                this.diffText = '';
+              })
+            }, (row: ChangeRow) => row.path + ':' + String(row.added) + ':' + String(row.removed))
+          }
+          .width('100%')
+          .padding({ top: 4, bottom: 16 })
+        }
+        .layoutWeight(1)
+        .scrollBar(BarState.Auto)
+      } else if (this.mode === 'outputs') {
+        Scroll() {
+          Column() {
+            if (this.changeRows.length === 0) {
+              Text('Files the agent produces will show up here.')
+                .fontSize(12)
+                .fontColor(this.p().mutedForeground)
+                .width('100%')
+                .padding(16)
+            }
+            ForEach(this.changeRows, (row: ChangeRow) => {
+              Row() {
+                Text(row.path)
+                  .fontSize(12)
+                  .fontColor(this.p().foreground)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .layoutWeight(1)
+                Text('View')
+                  .fontSize(11)
+                  .fontColor(this.p().primary)
+                  .padding({ left: 8, right: 8 })
+              }
+              .width('100%')
+              .padding({ left: 16, right: 16, top: 9, bottom: 9 })
+              .backgroundColor(this.p().card)
+              .borderRadius(10)
+              .margin({ bottom: 2, left: 12, right: 12 })
+              .onClick(() => {
+                this.openOutput(row);
+              })
+            }, (row: ChangeRow) => row.path + ':out:' + String(row.added))
+          }
+          .width('100%')
+          .padding({ top: 4, bottom: 16 })
         }
         .layoutWeight(1)
         .scrollBar(BarState.Auto)
@@ -944,7 +1181,7 @@ export struct AgentDockView {
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
               .layoutWeight(1)
-            if (!this.diffStaged) {
+            if (!this.diffStaged && !this.diffIsChange) {
               Text('Discard')
                 .fontSize(11)
                 .fontColor(this.p().destructive)

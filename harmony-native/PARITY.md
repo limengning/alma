@@ -60,7 +60,19 @@ The first parity wave adds:
   (`/api/herdr/subagent`), and find highlights in the matched rows.
 - Tool rendering by kind: Bash commands as a block, Edit and Write calls
   as a colored +/- diff, subagent links on Agent/Task calls — read from
-  the transcript's trimmed tool input.
+  the transcript's trimmed tool input; other tools show their call fields
+  (Read's file, Grep's pattern, WebFetch's url, TodoWrite's list).
+- The dock matches Android's tabs: Files (browse, upload), Changes (files
+  the agent wrote or edited in this chat, with per-file diffs), Git
+  (status, stage, discard, commit, push, pull), Screen (the pane's
+  terminal, readable and typable), and Outputs (files the agent produced,
+  opened through `/api/herdr/files/content`). Tool runs fold into step
+  groups with the computer's AI summaries (`/api/herdr/step-summaries`).
+- The pane's fork: "Fork from here instead" on the take-back sheet
+  (`/api/herdr/branch`), opening the pane the computer answers with.
+- Composer slash commands in the personal chat too: the computer's skills,
+  saved prompts and plugin commands as a "/" list; swipe-left on a
+  message to reply; recently deleted with restore and delete-for-good.
 
 The API fields and endpoints mirror Android and `alma-server`:
 `PUT/DELETE /api/threads/:id/scheduled-send`,
@@ -91,11 +103,12 @@ are not counted as missing parity in the current wave.
 Agents/herdr now has its first usable surface. It is not full parity yet.
 Remaining phases are:
 
-1. Dock: file uploads are single-shot small files; Browser and Simulator
-   tabs remain; tool views beyond Bash/Edit/Write (per-tool cards, images
-   in results) still to port; todos stay read-only. Boards, fleet/legion
-   surfaces, launch catalog model picking, workspace icons, and herdr
-   scheduled-send presets synced with the desktop remain.
+1. Dock: file uploads are single-shot small files; tool views beyond the
+   per-tool blocks (images in results, per-tool cards) still to port;
+   todos stay read-only. Boards, fleet/legion surfaces, launch catalog
+   model picking, workspace icons, and herdr scheduled-send presets synced
+   with the desktop remain. Step summaries show only when the computer's
+   tool model writes them.
 2. Find has no in-text match marks beyond highlight; agy key-approval
    panels fall to the numbered-option path.
 3. Organization: pins show no pin marker on rows yet; groups render as

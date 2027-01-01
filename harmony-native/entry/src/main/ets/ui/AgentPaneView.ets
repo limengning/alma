@@ -1652,6 +1652,16 @@ export struct AgentPaneView {
             .onClick(() => {
               this.dockMode = 'files';
             })
+          Button('Changes')
+            .fontSize(12)
+            .fontColor(this.dockMode === 'changed-files' ? this.p().primaryForeground : this.p().foreground)
+            .backgroundColor(this.dockMode === 'changed-files' ? this.p().primary : this.p().secondary)
+            .height(28)
+            .borderRadius(14)
+            .padding({ left: 12, right: 12 })
+            .onClick(() => {
+              this.dockMode = 'changed-files';
+            })
           Button('Git')
             .fontSize(12)
             .fontColor(this.dockMode === 'changes' ? this.p().primaryForeground : this.p().foreground)
@@ -1661,6 +1671,16 @@ export struct AgentPaneView {
             .padding({ left: 12, right: 12 })
             .onClick(() => {
               this.dockMode = 'changes';
+            })
+          Button('Outputs')
+            .fontSize(12)
+            .fontColor(this.dockMode === 'outputs' ? this.p().primaryForeground : this.p().foreground)
+            .backgroundColor(this.dockMode === 'outputs' ? this.p().primary : this.p().secondary)
+            .height(28)
+            .borderRadius(14)
+            .padding({ left: 12, right: 12 })
+            .onClick(() => {
+              this.dockMode = 'outputs';
             })
           Button('Screen')
             .fontSize(12)
@@ -1679,7 +1699,7 @@ export struct AgentPaneView {
         .padding({ left: 16, right: 16, bottom: 8 })
 
       if (this.dockMode !== 'chat') {
-        AgentDockView({ paneId: this.paneId, mode: this.dockMode === 'terminal' ? 'terminal' : this.dockMode === 'changes' ? 'changes' : 'files' })
+        AgentDockView({ paneId: this.paneId, mode: this.dockMode === 'terminal' ? 'terminal' : this.dockMode === 'changes' ? 'changes' : this.dockMode === 'changed-files' ? 'changed-files' : this.dockMode === 'outputs' ? 'outputs' : 'files' })
           .width('100%')
           .layoutWeight(1)
       } else {
