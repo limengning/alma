@@ -125,21 +125,39 @@ The API fields and endpoints mirror Android and `alma-server`:
 HarmonyOS uses the same 1024×1024 shared brand icon as Android for both
 the app icon and the startup icon.
 
-## Explicitly out of scope for now
+## The platform layer: HarmonyOS-native equivalents
 
-These are Android OS integration points, not portable client features:
+The Android OS integration points are not ported from Android; they exist
+in HarmonyOS-native form:
 
-- Firebase Cloud Messaging and Android push channels.
-- Android foreground-service reply keep-alive and its boot/restart
-  machinery.
-- Home-screen widgets.
-- Launcher shortcuts.
-- Android share-target registration.
-- Xiaomi-specific focus behavior.
-- APK update feeds.
+- Keep-alive: a `backgroundTaskManager` continuous task (`TASK_KEEPING`,
+  `ohos.permission.KEEP_BACKGROUND_RUNNING`) started once notifications
+  are allowed, so the paired-computer connection — and its reply and
+  herdr notifications — survives the app leaving the foreground. The
+  system posts the task's own notification; tapping it returns to the
+  app.
+- Scheduled sends and agent wake-ups publish system calendar reminders
+  (`reminderAgentManager`) that fire at the chosen time even when the app
+  has since been killed, and their notifications open the chat or the
+  Agents home they belong to. Cancelling a schedule cancels its reminder.
+- Home-screen widget: the `AlmaCard` form (2×2) shows the herdr
+  needs-you count — pushed from the app through `formProvider` whenever
+  the snapshot changes — and an Open Alma button that routes into the
+  Agents home.
+- Share: incoming text shares land in a new chat's composer (the
+  `ohos.want.action.sendData` share-target skill, parsed with Share
+  Kit's `getSharedData`); outgoing text opens the system share panel
+  (`ShareController`).
+- Push: `pushService.getToken()` is fetched and cached when HMS Core
+  allows it. Delivering those tokens needs Huawei Push REST support on
+  the computer — `electron/mobile-push.ts` speaks APNs and FCM only and
+  validates tokens against those shapes — a separate desktop change.
+  Until then the live path is the keep-alive task plus local
+  notifications.
 
-HarmonyOS-specific equivalents need their own product/design pass. They
-are not counted as missing parity in the current wave.
+Still Android-only: Xiaomi-specific focus behavior and APK update feeds.
+Launcher shortcuts have no HarmonyOS equivalent; the home-screen card
+and its router action cover them.
 
 ## Remaining user-visible gaps
 
